@@ -1,0 +1,66 @@
+[
+  {
+    "PlayerList": [
+      {
+        "unitId": 105901
+      },
+      {
+        "unitId": 129601
+      },
+      {
+        "unitId": 116001
+      },
+      {
+        "unitId": 136001
+      },
+      {
+        "unitId": 123001
+      }
+    ],
+    "GuildEnemyList": [
+      401811408
+    ],
+    "WaveGroupId": 401069501,
+    "IsGuildBattle": true,
+    "ToMaxUnitAttr": true,
+    "BattleTime": 90,
+    "IsAutoMode": false,
+    "IsSetMode": false,
+    "SetToggles": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "IsSemanMode": false,
+    "UBExecTimeList": [
+      [
+        500,
+        1100,
+        1520,
+        2010
+      ],
+      [
+        700,
+        1480,
+        2012,
+        2018
+      ],
+      [
+        912,
+        1313
+      ],
+      [
+        1202,
+        1543,
+        2018.001
+      ],
+      [
+        622,
+        1450
+      ],
+      []
+    ]
+  }
+]

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "hypothesis": "在 00:56 四个位置试不同角色顺序，再移动两次银莲并保留它们在入围轴上的间隔。",
+  "stages": [
+    {"operator": "reorder_slots", "operations": [[1, 4], [2, 3], [2, 4], [4, 3]]},
+    {"operator": "shift_block", "operations": [[2, 3], [2, 4]], "offsets": [-30, -12, -3, 3, 12, 30]}
+  ],
+  "search_seeds": [13131597, 13131598],
+  "validation_seeds": [20000123, 20000527, 20000831],
+  "budget": 64
+}
