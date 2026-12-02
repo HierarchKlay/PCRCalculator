@@ -72,7 +72,11 @@ def main():
             p.add_argument("--out", required=True)
             p.add_argument("--engine-label", default="unspecified",
                            help="Actual MZQ build and battle-data version used for the run")
+    from . import search_cli
+    search_cli.add_parser(sub)
     args = parser.parse_args()
+    if args.mode == "optimize":
+        return search_cli.run(args)
     original, recipe = load_problem(args)
     # Validate every stage against the initial request. Later stages are regenerated on the winner.
     previews = [propose(original, stage) for stage in recipe["stages"]]

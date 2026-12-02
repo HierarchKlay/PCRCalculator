@@ -1,2 +1,2 @@
-"""Small research toolkit for refining MZQ frame axes."""
-__version__ = "0.1.0"
+"""Research toolkit for party and timeline search in MZQ."""
+__version__ = "0.2.0"

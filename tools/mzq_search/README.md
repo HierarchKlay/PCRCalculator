@@ -1,8 +1,52 @@
-# MZQ 摸轴实验基座 0.1
+# MZQ 摸轴实验基座 0.2
 
-用于固定五人队、给定帧轴的邻域实验。包含 Python 标准库实现、示例帧轴与两阶段 D5 实验配方。Python 3.10 或以上，从仓库根目录进入本目录。原型通过命令行和 JSON 供人或 agent 调用。
+输入一个 PCRCalculator 战斗请求，Python 程序通过发行版 .NET 服务的 `/simulate` 生成并评价候选。需要 Python 3.10 或更新版本，仅使用标准库。在本目录执行命令。Unity 编辑器与 LLM 均为可选。
 
-## 运行实验
+## 四种输入条件
+
+| 子命令 | 起点 | 搜索范围 | 复核的对照轴 |
+|---|---|---|---|
+| `improve` | 固定五人和已有轴 | 根据战斗事件移动、增删、重排 UB 和调整一段操作 | 提供的原轴 |
+| `construct` | 固定五人 | 清空原轴，从全员 SET、AUTO、不同 SET 组合开始，每轮重新模拟候选 | 同五人全员 SET |
+| `neighbors` | 五人参考队和账号角色池 | 指定换人半径内的阵容；每个阵容从零构造轴 | 初始可行队全员 SET，参考队满足约束时优先 |
+| `pool` | 账号角色池和战斗环境 | 从池中选取五人并构造轴；起始队由搜索种子和角色池确定 | 首支可行队全员 SET |
+
+```powershell
+cd tools/mzq_search
+python -m mzq_search optimize improve battle.json --budget 240 --out runs/improve
+python -m mzq_search optimize construct battle.json --genesis --budget 1000 --width 5 --rounds 8 --moves 32 --out runs/construct
+python -m mzq_search optimize neighbors battle.json --pool players.json --swaps 1 --budget 400 --out runs/neighbors
+python -m mzq_search optimize pool battle.json --pool players.json --teams 24 --budget 720 --out runs/pool
+```
+
+服务默认地址为 `http://127.0.0.1:8080`。可传 `--endpoint` 和 `--engine-label`。输出目录必须是新目录。阵容搜索支持重复传 `--lock 角色ID` 和 `--exclude 角色ID`。角色池是完整 PlayerList 玩家对象的 JSON 数组，每个 unitId 一份代表该账号实际养成的记录。阵容搜索从池中读取装备和星级；初始请求提供 Boss、战斗时长、大师、属性树等公共设置。`pool` 可以只传 Boss 与账号环境，不要求模板包含 PlayerList 或轴。可选 `--cohorts 属性分组.json` 读取角色 ID 分组，在全池均匀覆盖外，留一部分位置试同组五人或四人搭配；`--genesis` 给冷启动增加持续 SET 与单角色延迟开 UB 的候选。
+
+## 搜索一场战斗的过程
+
+1. **选起点。** 有轴就保留原输入。没有轴时先比较几种玩法，包含全员 SET、AUTO 和部分角色 SET。换阵容后，先用不依赖站位的策略探明引擎返回的五人顺序，随后再把每条 UB 输入绑到对应角色。队伍搜索为每个受测阵容至少尝试数种开局，给最高分的队伍和成员差异较大的队伍进一步改轴的机会。
+   初筛中提前团灭的队伍，在淘汰前会获得一次基于阵亡日志的修复机会。考察初始队伍后，程序用本轮实测伤害拟合一个带收缩的加性模型，估计单角色及两两配合的贡献。在可行换人候选中，交替选预测分高的组合和少见的组合去实测。模型只影响搜索顺序。
+2. **读战斗日志。** 在选中的轴上另开一次详细模拟，找首个濒死至阵亡的命中、保护效果起止、技能动作被 UB 打断的位置、TP 满及物魔防变化。在同一技能之前的完整施放中估算生效时间。如果回放显示一项能覆盖致死时刻的减攻技能被 UB 截断，就提出把这次 UB 延到效果落地后。候选再经模拟验证。已有手动轴中、团灭后尚未执行的操作保留，便于救活后续打。
+3. **分配模拟次数。** 每个候选先在相同的搜索种子上跑一场。分数用于选优，UB 次数分布和结束时间用于保留不同节奏。入围者使用另一组公共种子重新排名。最终采用整场实际伤害均值作为目标。单次失败、打满率及均值分别记录。 `--teams` 控制队伍数，`--width` 控制晋级名额，`--rounds`、`--moves` 控制改轴深度和每个父轴可提出的候选数；总模拟次数受 `--budget` 限制。
+4. **在新种子上复核。** 程序先写 `frozen.json`，再比较其与 `baseline.json`。两条轴共享每一对复核种子。 `report.json` 含逐种子伤害、结束帧、胜场数、搜索过的队伍、冻结输入指纹及模拟次数。验证结果不会用于改选。建议并排比较原始均值与配对差；当阵容基准较弱时，较大的涨幅不等价于接近最优。这里只估计采样均值，桌面蓝字需另算。
+
+`--search-seed` 控制队伍抽样、初筛种子及后续种子划分；`--confirm` 和 `--holdout` 分别控制筛选和最终验证的种子数。会提前预留复核预算。详细日志和轻量评估都按实际提交的战斗场数计费。缓存会复用完全相同的请求与种子，运行报告给出实际使用量。新算法可以调用 `optimize()` 并传入同样接口的模拟器；生成算子、资源分配和最终验证分别在独立模块中。
+
+## 源码入口
+
+| 文件 | 职责 |
+|---|---|
+| `mzq_search/optimize.py` | 四场景共用的选队、建轴、改轴与独立复核 |
+| `mzq_search/axis_search.py`、`mzq_search/genesis.py`、`mzq_search/segments.py` | 初始控制策略及根据实际战斗事件生成 UB 候选 |
+| `mzq_search/roster.py`、`mzq_search/roster_model.py` | 角色池与约束、可行队伍采样、邻域换人和候选排序 |
+| `mzq_search/search_sim.py` | 引擎调用、种子及角色顺序校验、模拟预算与去重 |
+| `mzq_search/search_cli.py` | 命令行和可重放的输入、报告、冻结轴 |
+| `mzq_search/operators.py`、`mzq_search/evaluate.py` | 指定实验配方时使用的显式换序、块平移及配对评分 |
+
+新的子命令提供无需事先指定改动位置的搜索。原有 `plan`、`run` 和 D5 配方也可继续使用。研究依据见[搜索方法说明](experiments/research-notes.md)。
+
+---
+
+## 运行显式配方实验
 
 ```powershell
 cd tools/mzq_search
@@ -34,9 +78,9 @@ python -m mzq_search run inputs/MZQ_D5_Replay.json examples/d5.json --out runs/d
 
 ## 放入新想法
 
-若已有算子能表达想法，只编辑 examples/d5.json 中的 hypothesis、stages、操作位置和参数。每一阶段的算子接收上一阶段的胜者。当前版本接收帧模式输入，选中的输入需带可区分的时间及同帧顺位。
+若已有算子能表达想法，只编辑 examples/d5.json 中的 hypothesis、stages、操作位置和参数。每一阶段的算子接收上一阶段的胜者。配方模式接收帧模式输入，选中的输入需带可区分的时间及同帧顺位。
 
-新的移动类型实现为 `operator(request, recipe) -> list[Candidate]`。在 mzq_search/operators.py 的 OPERATORS 与 OPERATOR_VERSIONS 中注册，用一个小测试确认角色、练度、锁定输入及同帧语义符合预期。已实现的算子是 reorder_slots 和 shift_block。可选的 agent 将来可以从回放提出假设，生成一份配方，或在需要时提出新的算子实现。原型执行给定配方，未接入 LLM。
+新的移动类型实现为 `operator(request, recipe) -> list[Candidate]`。在 mzq_search/operators.py 的 OPERATORS 与 OPERATOR_VERSIONS 中注册，用一个小测试确认角色、练度、锁定输入及同帧语义符合预期。已注册的显式配方算子是 reorder_slots 和 shift_block。agent 可以根据回放调整配方或提出新的算子实现。
 
 运行回归用例：
 

@@ -1,0 +1,122 @@
+"""CLI for recipe-free search, separate from the existing plan/run recipe commands."""
+
+import json
+from pathlib import Path
+
+from . import __version__
+from .optimize import optimize, fingerprint
+from .search_sim import Simulations
+
+
+def add_parser(sub):
+    p = sub.add_parser(
+        "optimize", help="search a baseline, a fixed team, a roster neighborhood or a pool"
+    )
+    p.add_argument("scenario", choices=["improve", "construct", "neighbors", "pool"])
+    p.add_argument("template", help="single battle request JSON, or a one-entry array")
+    p.add_argument("--pool", help="JSON array of fully specified player objects for roster search")
+    p.add_argument(
+        "--cohorts", help="optional JSON array of unit-ID groups for stratified roster sampling"
+    )
+    p.add_argument(
+        "--genesis",
+        action="store_true",
+        help="search partial SET and scripted UB release policies in cold modes",
+    )
+    p.add_argument("--lock", type=int, action="append", default=[], help="required unitId (repeatable)")
+    p.add_argument(
+        "--exclude", type=int, action="append", default=[], help="excluded unitId (repeatable)"
+    )
+    p.add_argument(
+        "--swaps",
+        type=int,
+        default=None,
+        help="maximum changes from reference in neighbors mode (default 1)",
+    )
+    for name, default in dict(
+        budget=240,
+        teams=10,
+        width=4,
+        rounds=4,
+        moves=16,
+        confirm=3,
+        holdout=16,
+        search_seed=20261202,
+        batch_size=6,
+    ).items():
+        p.add_argument("--" + name.replace("_", "-"), type=int, default=default)
+    p.add_argument("--endpoint", default="http://127.0.0.1:8080")
+    p.add_argument("--engine-label", default="unspecified")
+    p.add_argument("--out", required=True)
+
+
+def run(args):
+    if args.swaps is not None and args.scenario != "neighbors":
+        raise ValueError("--swaps applies only to neighbors")
+    base = json.loads(Path(args.template).read_text(encoding="utf-8-sig"))
+    if isinstance(base, list) and len(base) == 1:
+        base = base[0]
+    pool = json.loads(Path(args.pool).read_text(encoding="utf-8-sig")) if args.pool else None
+    cohorts = json.loads(Path(args.cohorts).read_text(encoding="utf-8-sig")) if args.cohorts else []
+    if not isinstance(cohorts, list):
+        raise ValueError("cohorts must be an array of unit-ID arrays")
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=False)
+
+    def save(**files):
+        for name, payload in files.items():
+            tmp = out / (name + ".tmp")
+            tmp.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                encoding="utf8",
+            )
+            tmp.replace(out / (name + ".json"))
+
+    sim = Simulations(args.endpoint, args.budget, args.batch_size)
+    settings = {
+        k: getattr(args, k)
+        for k in ("teams", "width", "rounds", "moves", "confirm", "holdout", "search_seed")
+    }
+    context = dict(
+        version=__version__,
+        scenario=args.scenario,
+        engine=args.engine_label,
+        settings=settings,
+        template_sha256=fingerprint(base),
+        pool_sha256=fingerprint(pool),
+        budget=args.budget,
+        locked=args.lock,
+        excluded=args.exclude,
+        max_swaps=args.swaps,
+        cohorts_sha256=fingerprint(cohorts),
+        genesis=args.genesis,
+    )
+    save(report={**context, "status": "running"})
+    try:
+        result = optimize(
+            base,
+            args.scenario,
+            sim,
+            pool=pool,
+            locked=args.lock,
+            excluded=args.exclude,
+            swaps=1 if args.swaps is None else args.swaps,
+            cohorts=cohorts,
+            genesis=args.genesis,
+            checkpoint=save,
+            **settings,
+        )
+    except (KeyError, ValueError, OSError, RuntimeError) as exc:
+        save(report={**context, "status": "incomplete", "simulations": sim.used, "error": str(exc)})
+        raise
+    save(report={**context, **result})
+    print(
+        json.dumps(
+            {
+                "simulations": sim.used,
+                "screened_teams": result["screened_teams"],
+                **{k: v for k, v in result["holdout"].items() if k != "paired"},
+            },
+            ensure_ascii=False,
+        )
+    )
