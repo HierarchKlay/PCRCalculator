@@ -11,6 +11,9 @@ from .axis_search import archive_key, initial_axes, neighbors
 from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
+from .refinement import equivalent, freeze_observed, toggle_one
+from .role_swaps import critical_roles, guide_composition, guide_swaps
+from .survival import survival_metrics, survival_starts as generate_survival
 
 
 def fingerprint(obj):
@@ -94,7 +97,11 @@ def optimize(
     moves=16,
     search_seed=20261202,
     cohorts=(),
-    genesis=False,
+    genesis=None,
+    survival_starts=True,
+    preserve_actions=False,
+    mechanisms=None,
+    cold_polish=True,
     inner_budget=0,
     _proposal_seed=None,
     confirm=3,
@@ -108,6 +115,10 @@ def optimize(
         raise ValueError("supply a single battle request as the environment template")
     if mode != "pool" and (len(base.get("PlayerList") or []) != 5 or len(set(members(base))) != 5):
         raise ValueError("this mode requires exactly five distinct player entries")
+    if preserve_actions and (mode == "improve" or not survival_starts):
+        raise ValueError("preserve_actions requires a cold mode with survival starts enabled")
+    if genesis is None:
+        genesis = mode != "improve" and survival_starts
     if mode == "improve" and genesis:
         raise ValueError("genesis applies only to cold modes")
     if genesis:
@@ -119,14 +130,36 @@ def optimize(
         raise ValueError("inner_budget requires a nonnegative integer and an outer search mode")
     if 0 < inner_budget < 10:
         raise ValueError("inner_budget must allow at least ten cold-start simulations")
-    if _proposal_seed is not None and mode != "construct":
-        raise ValueError("a training-only proposal must use fixed-team construction")
-    if not outer and (pool is not None or locked or excluded or cohorts):
+    if _proposal_seed is not None and mode not in ("construct", "improve"):
+        raise ValueError("a training-only proposal requires a fixed team")
+    if not outer and (pool is not None or locked or excluded or cohorts or mechanisms is not None):
         raise ValueError("pool and roster constraints apply only to neighbors or pool mode")
     space = None
     if outer:
         if not isinstance(pool, list) or not pool:
             raise ValueError("supply an array of fully specified player templates in --pool")
+        if mechanisms is not None:
+            catalog = mechanisms.get("units") if isinstance(mechanisms, dict) else None
+            if not isinstance(catalog, dict) or any(str(p["unitId"]) not in catalog for p in pool):
+                raise ValueError("mechanism profiles must cover every unit in the supplied pool")
+            for player in pool:
+                uid = player["unitId"]
+                saved = catalog[str(uid)].get("build") or {}
+                for key in (
+                    "level",
+                    "rarity",
+                    "rank",
+                    "skillLevel",
+                    "uniqueEqLv",
+                    "uniqueEq2Lv",
+                    "uniqueEqPlus",
+                    "uniqueEq2Plus",
+                ):
+                    default = False if key in ("uniqueEqPlus", "uniqueEq2Plus") else None
+                    if player.get(key, default) != saved.get(key, default):
+                        raise ValueError(
+                            f"mechanism profile for unit {uid} differs in {key}; rebuild profiles"
+                        )
         reference = members(base) if mode == "neighbors" else ()
         space = RosterSpace(pool, reference, locked, excluded, swaps if reference else None, search_seed)
     deep_slots = 0
@@ -160,7 +193,14 @@ def optimize(
     discovery, confirm_seeds, holdout_seeds = seeds[0], seeds[1 : 1 + confirm], seeds[1 + confirm :]
     if _proposal_seed is not None:
         discovery = _proposal_seed
+    # Keep actual-frame refinement inside the discovery budget, including child calls.
+    polish_cap = cap
+    polish_reserve = min(600, cap // 4) if mode == "construct" and cold_polish and cap >= 90 else 0
+    cap -= polish_reserve
     entries, seen, team_best, stages = [], {}, {}, []
+    phase_one = {}
+    promoted = []
+    count = 1
 
     def screen(candidates, quota=None):
         room = cap - simulator.used
@@ -198,6 +238,28 @@ def optimize(
             gear = {p["unitId"]: p for p in q["PlayerList"]}
             q = dict(q, PlayerList=[gear[i] for i in ordered])
             groups.append(initial_axes(q, 3 if outer else 9))
+        if survival_starts:
+            # Neutral, deterministic baseline for reporting. It is never the sole root by fiat.
+            tested = screen([g[0] for g in groups])
+            allowance = min(42, max(2, cap // (3 * count))) if outer else min(200, max(2, cap // 4))
+            for g in groups:
+                team = members(g[0][1])
+                candidates, report = generate_survival(
+                    g[0][1],
+                    simulator,
+                    discovery,
+                    max(0, min(allowance, cap - simulator.used - 2)),
+                    limit=3 if outer else max(3, width),
+                    preserve_actions=preserve_actions,
+                )
+                phase_one[team] = report
+                tested.extend(screen(candidates))
+                if candidates:
+                    # Even if its trial damage is low, expand the best feasible/recovery seed once.
+                    best_start = seen.get(fingerprint(candidates[0][1]))
+                    if best_start is not None:
+                        promoted.append(best_start)
+            return tested
         # First neutral probe also serves as the cold comparator on the first team.
         tested = screen(interleave(groups))
         if outer:
@@ -224,11 +286,43 @@ def optimize(
         count = min(teams, space.count, max(1, cap // 10))
         n_init = min(count, max(1, (count * 2 + 2) // 3))
         rosters = space.initial(n_init, cohorts=cohorts)
+        if mechanisms is not None and mode == "pool" and n_init >= 3:
+            candidates = space.initial(min(space.count, n_init * 12), cohorts=cohorts)
+            guided = guide_composition(candidates, mechanisms, n_init)
+            n_free = (n_init + 1) // 2
+            rosters = list(dict.fromkeys(rosters[:n_free] + guided + rosters))[:n_init]
+            stages.append(
+                {"stage": "mechanism-composition", "diversity_seats": n_free, "initial": rosters}
+            )
         baseline = seed_parties(rosters)[0]
         parents = space.diverse_best([(k, v.damage) for k, v in team_best.items()], width)
         seats = count - len(rosters)
+        if mechanisms is not None and mode == "neighbors" and space.reference in team_best:
+            parents = [space.reference] + [t for t in parents if t != space.reference]
         pool_of_swaps = space.expand(parents, max(0, seats * 12), seen=rosters)
         extra = guide_children([(r, e.damage) for r, e in team_best.items()], pool_of_swaps, seats)
+        if mechanisms is not None and seats:
+            parents_to_trace = parents[: max(0, cap - simulator.used - 4 * seats)]
+            traced = simulator.many(
+                [(team_best[t].request, discovery) for t in parents_to_trace], detailed=True
+            )
+            needs = {t: critical_roles(r, mechanisms) for t, r in zip(parents_to_trace, traced)}
+            supported = guide_swaps(parents_to_trace, pool_of_swaps, needs, mechanisms, seats)
+            slots = (seats + 1) // 2
+            extra = list(
+                dict.fromkeys(
+                    [row["team"] for row in supported[:slots]]
+                    + extra
+                    + [row["team"] for row in supported]
+                )
+            )[:seats]
+            stages.append(
+                {
+                    "stage": "mechanism-swaps",
+                    "requirements": [{"parent": t, "windows": n} for t, n in needs.items()],
+                    "matches": [row for row in supported if row["team"] in extra],
+                }
+            )
         if len(extra) < seats:
             chosen = set(rosters).union(extra)
             extra.extend(r for r in space.initial(count, cohorts=cohorts) if r not in chosen)
@@ -244,7 +338,16 @@ def optimize(
             "best_damage": max(e.damage for e in entries),
         }
     )
+    if phase_one:
+        stages.append(
+            {"stage": "survival-starts", "teams": [{"team": t, **r} for t, r in phase_one.items()]}
+        )
     checkpoint(baseline=[baseline.request])
+    # A feasible construction start may have lower damage than the final winner.
+    # Save it for replay without treating a later KO or missing hit log as feasible.
+    safe = [entry for entry in promoted if phase_one[members(entry.request)]["feasible_on_search_seed"]]
+    if safe:
+        checkpoint(survival_start=[max(safe, key=lambda entry: entry.damage).request])
 
     expansions = {}
     for generation in range(rounds):
@@ -263,6 +366,15 @@ def optimize(
             parents = [by_team[r] for r in roster_order]
         else:
             parents = spread(eligible, width)
+        if generation == 0 and promoted:
+            safe_order = sorted(
+                promoted,
+                key=lambda e: (phase_one[members(e.request)]["feasible_on_search_seed"] > 0, e.damage),
+                reverse=True,
+            )
+            # In fixed-team search allow both high-damage alternatives and the safety leader.
+            preferred = safe_order[: max(1, width // 2)] if outer else safe_order[:1]
+            parents = (preferred + [e for e in parents if e not in preferred])[:width]
         # Share calls across generations; every requested parent gets at least one child.
         allowance = max(2, remaining // (rounds - generation))
         parents = parents[: max(1, allowance // 2)]
@@ -285,6 +397,10 @@ def optimize(
             blocks = segment_moves(e.request, r, limit=max(1, moves // 4), generation=generation)
             # Preserve targeted repairs at the head; reserve room for multi-UB windows.
             variants = (single[:2] + interleave((single[2:], blocks)))[:moves]
+            if not genesis:
+                mixed = toggle_one(e.request, r)
+                if mixed:
+                    variants = (variants[:2] + interleave((mixed, variants[2:])))[:moves]
             if genesis:
                 policies = genesis_moves(e.request, r, limit=moves, generation=generation)
                 variants = interleave((policies, variants))[:moves]
@@ -302,6 +418,46 @@ def optimize(
             }
         )
 
+    if polish_reserve:
+        cap = polish_cap
+        incumbent = max(entries, key=lambda e: e.damage)
+        played = simulator.many([(incumbent.request, discovery)])[0]
+        frozen = freeze_observed(incumbent.request, played)
+        start = incumbent.request
+        matched = False
+        if frozen is not None:
+            check = simulator.many([(frozen, discovery)])[0]
+            matched = equivalent(played, check)
+            if matched:
+                start = frozen
+        allocation = min(polish_reserve, cap - simulator.used - 1)
+        if allocation >= 10:
+            # Only the newborn axis and its own training seed cross this interface.
+            engine = _BudgetSlice(simulator, allocation)
+            refined = optimize(
+                start,
+                "improve",
+                engine,
+                width=width,
+                rounds=max(2, rounds // 2),
+                moves=moves,
+                survival_starts=False,
+                cold_polish=False,
+                _proposal_seed=discovery,
+            )
+            polish_used = engine.used
+            screen([("polish/" + refined.label, refined.request)])
+            stages.append(
+                {
+                    "stage": "self-polish",
+                    "start": fingerprint(start),
+                    "source": fingerprint(incumbent.request),
+                    "equivalent_on_training_seed": matched,
+                    "before": incumbent.damage,
+                    "after": refined.damage,
+                    "simulations": polish_used,
+                }
+            )
     outer_leader = max(entries, key=lambda e: e.damage)
     if _proposal_seed is not None:
         return outer_leader
@@ -333,6 +489,9 @@ def optimize(
                 moves=inner_moves,
                 rounds=inner_rounds,
                 genesis=genesis,
+                survival_starts=survival_starts,
+                preserve_actions=preserve_actions,
+                cold_polish=cold_polish,
                 _proposal_seed=seed,
             )
             child_calls = child.used
@@ -384,14 +543,41 @@ def optimize(
     ]
     best = qualifying[max(range(len(means)), key=means.__getitem__)]
     checkpoint(frozen=[best.request])
-    validation = simulator.many([(e.request, s) for s in holdout_seeds for e in (baseline, best)])
     horizon = int(base.get("BattleTime") or 90) * 60 - 1
     paired = []
-    for i, seed in enumerate(holdout_seeds):
-        (bd, be), (wd, we) = map(brief, validation[2 * i : 2 * i + 2])
-        paired.append(
-            dict(seed=seed, baseline=bd, winner=wd, delta=wd - bd, baseline_end=be, winner_end=we)
+    for offset in range(0, len(holdout_seeds), 2):
+        batch = holdout_seeds[offset : offset + 2]
+        results = simulator.many(
+            [(e.request, s) for s in batch for e in (baseline, best)], detailed=True
         )
+        for i, seed in enumerate(batch):
+            rb, rw = results[2 * i : 2 * i + 2]
+            (bd, be), (wd, we) = map(brief, (rb, rw))
+            mb, mw = survival_metrics(baseline.request, rb), survival_metrics(best.request, rw)
+            paired.append(
+                dict(
+                    seed=seed,
+                    baseline=bd,
+                    winner=wd,
+                    delta=wd - bd,
+                    baseline_end=be,
+                    winner_end=we,
+                    baseline_ko_free=mb["known_never_down"],
+                    winner_ko_free=mw["known_never_down"],
+                    baseline_first_ko=mb["first_ko_frame"],
+                    winner_first_ko=mw["first_ko_frame"],
+                    baseline_ub_count=mb["ub_count"],
+                    winner_ub_count=mw["ub_count"],
+                    baseline_trace_living=mb["trace_living_at_finish"],
+                    winner_trace_living=mw["trace_living_at_finish"],
+                    baseline_covered_damage_share=mb["covered_damage_share"],
+                    winner_covered_damage_share=mw["covered_damage_share"],
+                    baseline_multi_effect_damage_share=mb["multi_effect_damage_share"],
+                    winner_multi_effect_damage_share=mw["multi_effect_damage_share"],
+                    baseline_ally_tp_applied=mb["ally_tp_applied"],
+                    winner_ally_tp_applied=mw["ally_tp_applied"],
+                )
+            )
     return {
         "mode": mode,
         "status": "complete",
@@ -426,6 +612,9 @@ def optimize(
             "wins": sum(x["delta"] > 0 for x in paired),
             "full_baseline": sum(x["baseline_end"] >= horizon for x in paired),
             "full_winner": sum(x["winner_end"] >= horizon for x in paired),
+            "baseline_known_no_ko": sum(x["baseline_ko_free"] is True for x in paired),
+            "winner_known_no_ko": sum(x["winner_ko_free"] is True for x in paired),
+            "winner_unknown_ko_status": sum(x["winner_ko_free"] is None for x in paired),
             "paired": paired,
         },
     }

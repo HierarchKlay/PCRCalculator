@@ -1,5 +1,6 @@
 """CLI for recipe-free search, separate from the existing plan/run recipe commands."""
 
+import argparse
 import json
 from pathlib import Path
 
@@ -20,7 +21,8 @@ def add_parser(sub):
     )
     p.add_argument(
         "--genesis",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="search partial SET and scripted UB release policies in cold modes",
     )
     p.add_argument(
@@ -28,6 +30,26 @@ def add_parser(sub):
         type=int,
         default=0,
         help="reserve this many simulations for each of up to two finalists to build an axis from scratch",
+    )
+    p.add_argument(
+        "--mechanisms", help="JSON profiles generated from the game database for this party pool"
+    )
+    p.add_argument(
+        "--survival-starts",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="use a survival-first cold initialization with a late-loss alternative",
+    )
+    p.add_argument(
+        "--cold-polish",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="refine a constructed axis with the same neighborhood used for supplied axes",
+    )
+    p.add_argument(
+        "--preserve-actions",
+        action="store_true",
+        help="try completing interrupted regular skills during survival-first initialization",
     )
     p.add_argument("--lock", type=int, action="append", default=[], help="required unitId (repeatable)")
     p.add_argument(
@@ -66,6 +88,9 @@ def run(args):
     cohorts = json.loads(Path(args.cohorts).read_text(encoding="utf-8-sig")) if args.cohorts else []
     if not isinstance(cohorts, list):
         raise ValueError("cohorts must be an array of unit-ID arrays")
+    profiles = (
+        json.loads(Path(args.mechanisms).read_text(encoding="utf-8-sig")) if args.mechanisms else None
+    )
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
 
@@ -96,6 +121,10 @@ def run(args):
         max_swaps=args.swaps,
         cohorts_sha256=fingerprint(cohorts),
         genesis=args.genesis,
+        survival_starts=args.survival_starts,
+        preserve_actions=args.preserve_actions,
+        cold_polish=args.cold_polish,
+        mechanism_profiles_sha256=fingerprint(profiles) if profiles is not None else None,
         inner_budget=args.inner_budget,
     )
     save(report={**context, "status": "running"})
@@ -110,6 +139,10 @@ def run(args):
             swaps=1 if args.swaps is None else args.swaps,
             cohorts=cohorts,
             genesis=args.genesis,
+            survival_starts=args.survival_starts,
+            preserve_actions=args.preserve_actions,
+            mechanisms=profiles,
+            cold_polish=args.cold_polish,
             inner_budget=args.inner_budget,
             checkpoint=save,
             **settings,
