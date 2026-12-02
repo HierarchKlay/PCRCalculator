@@ -109,6 +109,23 @@ class MechanismSwapTests(unittest.TestCase):
         gap = next(x for x in roles if x["reason"] == "protection-expired")
         self.assertEqual(gap["frame"] - gap["event_end"], 5)
 
+    def test_role_can_be_active_on_final_frame_but_unclosed_unknowns_are_not_expired(self):
+        r = trace()
+        r["BattleFrames"] = 100
+        effect = dict(buff(100, end=-1), IsActiveAtBattleEnd=True)
+        r["Stats"]["BuffDebuffEvents"] = [effect]
+
+        def reasons():
+            return {x["reason"] for x in critical_roles(r, catalog()) if x["kind"] == "ATK"}
+
+        self.assertIn("protect-hit", reasons())
+        effect["StartFrame"] = 100
+        self.assertNotIn("protect-hit", reasons())
+        effect["StartFrame"] = 20
+        for flag in (False, None):
+            effect["IsActiveAtBattleEnd"] = flag
+            self.assertEqual(reasons(), set())
+
     def test_magic_burst_does_not_credit_physical_boosts_or_fixed_damage(self):
         r = trace()
         r["Stats"]["HitTraceEvents"] = [

@@ -15,6 +15,7 @@ from statistics import mean
 from .role_swaps import _attack_stats, _physical
 from .search_sim import Simulations
 from .survival import survival_metrics
+from .trace_intervals import buff_end_exclusive
 
 
 def _overflow_moves(events, previous, when):
@@ -42,7 +43,7 @@ def _overflow_moves(events, previous, when):
 
 
 def _active_count(effects, frame):
-    return sum(e["StartFrame"] < frame < e["EndFrame"] for e in effects)
+    return sum(start < frame < end for start, end, _ in effects)
 
 
 def _supports_hit(event, uid, boss, actor_kinds, boss_kinds, critical):
@@ -54,7 +55,7 @@ def _supports_hit(event, uid, boss, actor_kinds, boss_kinds, critical):
     )
 
 
-def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
+def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius, battle_end):
     # The spend event identifies the actual UB skill, including its equipped variant.
     groups = defaultdict(int)
     for hit in hits:
@@ -71,13 +72,17 @@ def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
         for e in buffs:
             if not _supports_hit(e, uid, boss, actor_kinds, boss_kinds, critical):
                 continue
-            start, end = e["StartFrame"], e["EndFrame"]
-            if end - start >= 2 and start - radius <= hit_frame <= end + radius:
-                eligible.append(e)
+            start, end = e.get("StartFrame"), buff_end_exclusive(e, battle_end)
+            if (
+                start is not None
+                and end is not None
+                and end - start >= 2
+                and start - radius <= hit_frame <= end + radius
+            ):
+                eligible.append((start, end, e))
 
         now = _active_count(eligible, hit_frame)
-        for e in eligible:
-            start, end = e["StartFrame"], e["EndFrame"]
+        for start, end, e in eligible:
             if start < hit_frame < end:
                 continue
             target_hit = start + 1 if hit_frame <= start else end - 1
@@ -91,7 +96,7 @@ def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
                 "support_action": e.get("ActionId"),
                 "kind": e["BuffParamKindName"],
                 "target_id": e["TargetUnitId"],
-                "window": [start, end],
+                "window": [start, e["EndFrame"]],
                 "ub_skill": cast_skill,
                 "hit_frame": hit_frame,
                 "hit_damage": damage,
@@ -99,6 +104,8 @@ def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
                 "active_events_before": now,
                 "active_events_proposed": now + gain,
             }
+            if e["EndFrame"] == -1:
+                evidence["active_through_battle_frame"] = battle_end
             yield damage * gain, when + shift, evidence
 
 
@@ -163,7 +170,7 @@ def propose(request, response, limit=24, radius=180, family="both"):
                 suggestions.extend(_overflow_moves(tp[uid], prev, when))
             if family in ("both", "burst") and spent.get(when) and boss:
                 suggestions.extend(
-                    _burst_moves(uid, when, spent[when], after, boss, hits[uid], buffs, radius)
+                    _burst_moves(uid, when, spent[when], after, boss, hits[uid], buffs, radius, end)
                 )
             for score, target, info in suggestions:
                 if not low <= target <= high or target == when or target in other:
@@ -217,9 +224,17 @@ def _support_at(response, proposal, frame, physical=None, critical=None):
     party = {p["unitId"] for p in response["PlayerList"]}
     uid = proposal["unit_id"]
     boss = response["EnemyList"][0]["unitId"]
-    active = [
-        e for e in events if e["SourceUnitId"] in party and e["StartFrame"] < frame < e["EndFrame"]
-    ]
+    active = []
+    for event in events:
+        start = event.get("StartFrame")
+        end = buff_end_exclusive(event, response.get("BattleFrames"))
+        if (
+            event["SourceUnitId"] in party
+            and start is not None
+            and end is not None
+            and start < frame < end
+        ):
+            active.append(event)
     actor_kinds, boss_kinds = _attack_stats(physical)
     count = None
     if physical is not None and critical is not None:

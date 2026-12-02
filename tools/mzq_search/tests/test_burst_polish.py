@@ -151,6 +151,31 @@ class BurstPolishTests(unittest.TestCase):
         baseline["UBExecTimeList"][2] = [121]
         self.assertFalse(propose(baseline, trace, family="burst"))
 
+    def test_live_at_battle_end_counts_through_last_frame_and_supplies_an_opening(self):
+        request, trace = fixture()
+        stats = trace["Stats"]
+        buff = stats["BuffDebuffEvents"][0]
+        buff.update(EndFrame=-1, IsActiveAtBattleEnd=True)
+        why = propose(request, trace, family="burst")[0][1]
+        self.assertEqual(why["window"], [130, -1])
+        self.assertEqual(why["active_through_battle_frame"], 350)
+        # Last cast in this lane, hitting on the very last observed battle frame.
+        final = deepcopy(trace)
+        final["Stats"]["UBTime"][0] = [121.001]
+        final["Stats"]["TpChangeEvents"][-1]["Frame"] = 121
+        final["Stats"]["HitTraceEvents"][0]["Frame"] = 350
+        audit = burst_hit_audit(trace, final, why)
+        packet = audit["selected"]["packets"][0]
+        self.assertEqual(
+            (packet["matching_record_count"], packet["proposed_action_records"][0]["end"]), (1, -1)
+        )
+        for flag in (False, None):
+            buff["IsActiveAtBattleEnd"] = flag
+            self.assertEqual(propose(request, trace, family="burst"), [])
+        buff.pop("EndFrame")
+        buff["IsActiveAtBattleEnd"] = True
+        self.assertEqual(propose(request, trace, family="burst"), [])
+
     def test_fixed_damage_and_slip_do_not_match_an_attack_buff(self):
         request, trace = fixture()
         hits = trace["Stats"]["HitTraceEvents"]

@@ -9,6 +9,7 @@ import json
 
 from .axis_search import initial_axes, neighbors
 from .genesis import genesis_moves
+from .trace_intervals import buff_end_exclusive
 
 
 def _id(q):
@@ -17,9 +18,10 @@ def _id(q):
     ).hexdigest()
 
 
-def _overlap(e, frame):
-    end = e.get("EndFrame", -1)
-    return e["StartFrame"] <= frame and (end < 0 or frame < end)
+def _overlap(e, frame, battle_end):
+    end = buff_end_exclusive(e, battle_end)
+    start = e.get("StartFrame")
+    return start is not None and end is not None and start <= frame < end
 
 
 def _matching_offense(e, magic, uid, target):
@@ -84,7 +86,7 @@ def survival_metrics(request, response):
                 (v["SourceUnitId"], v.get("ActionId"), v.get("BuffParamKindName"), v["TargetUnitId"])
                 for i in (uid, target)
                 for v in effects[i]
-                if _matching_offense(v, magic, uid, target) and _overlap(v, frame)
+                if _matching_offense(v, magic, uid, target) and _overlap(v, frame, end)
             }
             if active:
                 covered += damage
@@ -94,7 +96,7 @@ def survival_metrics(request, response):
             incoming += 1
             magic = e["DamageTypeName"] == "MGC"
             if any(
-                _matching_defense(v, magic, target, uid) and _overlap(v, frame)
+                _matching_defense(v, magic, target, uid) and _overlap(v, frame, end)
                 for i in (target, uid)
                 for v in effects[i]
             ):

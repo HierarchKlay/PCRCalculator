@@ -7,6 +7,8 @@ correct target, at the right time and strength, in a new simulation.
 from collections import defaultdict
 from statistics import median
 
+from .trace_intervals import buff_end_exclusive
+
 
 def _effects(unit):
     return [(skill, effect) for skill in unit.get("skills", ()) for effect in skill.get("effects", ())]
@@ -145,9 +147,15 @@ def critical_roles(response, profiles):
                     target == victim and direction == "down" and kind in broken
                     # The engine encodes susceptibility to critical damage as a negative resistance modifier.
                 )
-            start, end = e["StartFrame"], e["EndFrame"]
-            active = start < frame < end
-            near_expiration = window == "incoming" and 0 <= frame - end <= 90 and start < frame
+            start = e.get("StartFrame")
+            effective_end = buff_end_exclusive(e, response.get("BattleFrames"))
+            if start is None or effective_end is None:
+                continue
+            end = e["EndFrame"]
+            active = start < frame < effective_end
+            near_expiration = (
+                window == "incoming" and end >= 0 and 0 <= frame - end <= 90 and start < frame
+            )
             if not allowed or not (active or near_expiration):
                 continue
             side = "enemy" if target not in players else ("self" if target == src else "ally")

@@ -36,6 +36,25 @@ def result(hits, result=2, end=599, score=500):
 
 
 class SurvivalTests(unittest.TestCase):
+    def test_unclosed_support_needs_both_engine_markers(self):
+        r = result([hit(599, source=10, target=99)])
+        event = {
+            "SourceUnitId": 11,
+            "TargetUnitId": 10,
+            "StartFrame": 200,
+            "EndFrame": -1,
+            "IsActiveAtBattleEnd": True,
+            "IsBuff": True,
+            "BuffParamKindName": "ATK",
+        }
+        r["Stats"]["BuffDebuffEvents"] = [event]
+        self.assertEqual(survival_metrics(REQUEST, r)["covered_damage_share"], 1)
+        event["IsActiveAtBattleEnd"] = False
+        self.assertEqual(survival_metrics(REQUEST, r)["covered_damage_share"], 0)
+        event.pop("EndFrame")
+        event["IsActiveAtBattleEnd"] = True
+        self.assertEqual(survival_metrics(REQUEST, r)["covered_damage_share"], 0)
+
     def test_individual_ko_revival_timeout_and_early_kill(self):
         hurt = survival_metrics(REQUEST, result([hit(588, hp=0), hit(590, hp=10)]))
         self.assertEqual(
