@@ -51,6 +51,7 @@ def add_parser(sub):
         action="store_true",
         help="try completing interrupted regular skills during survival-first initialization",
     )
+    p.add_argument("--expert-model", help="private demonstration model for fixed-team cold construction")
     p.add_argument("--lock", type=int, action="append", default=[], help="required unitId (repeatable)")
     p.add_argument(
         "--exclude", type=int, action="append", default=[], help="excluded unitId (repeatable)"
@@ -91,6 +92,13 @@ def run(args):
     profiles = (
         json.loads(Path(args.mechanisms).read_text(encoding="utf-8-sig")) if args.mechanisms else None
     )
+    expert_model = (
+        json.loads(Path(args.expert_model).read_text(encoding="utf-8-sig"))
+        if args.expert_model
+        else None
+    )
+    if args.expert_model and expert_model is None:
+        raise ValueError("expert model must be a nonempty JSON array of demonstrations")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
 
@@ -127,6 +135,8 @@ def run(args):
         mechanism_profiles_sha256=fingerprint(profiles) if profiles is not None else None,
         inner_budget=args.inner_budget,
     )
+    if expert_model is not None:
+        context["expert_model_sha256"] = fingerprint(expert_model)
     save(report={**context, "status": "running"})
     try:
         result = optimize(
@@ -142,6 +152,7 @@ def run(args):
             survival_starts=args.survival_starts,
             preserve_actions=args.preserve_actions,
             mechanisms=profiles,
+            expert_model=expert_model,
             cold_polish=args.cold_polish,
             inner_budget=args.inner_budget,
             checkpoint=save,

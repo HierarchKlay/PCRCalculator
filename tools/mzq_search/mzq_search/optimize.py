@@ -1,6 +1,7 @@
 """Budgeted joint party/axis search. The simulator is the sole damage oracle."""
 
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from itertools import zip_longest
 import json
@@ -11,6 +12,7 @@ from .axis_search import archive_key, initial_axes, neighbors
 from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
+from .expert_starts import expert_starts, validate_model
 from .refinement import equivalent, freeze_observed, toggle_one
 from .role_swaps import critical_roles, guide_composition, guide_swaps
 from .survival import survival_metrics, survival_starts as generate_survival
@@ -100,6 +102,7 @@ def optimize(
     genesis=None,
     survival_starts=True,
     preserve_actions=False,
+    expert_model=None,
     mechanisms=None,
     cold_polish=True,
     inner_budget=0,
@@ -132,6 +135,12 @@ def optimize(
         raise ValueError("inner_budget must allow at least ten cold-start simulations")
     if _proposal_seed is not None and mode not in ("construct", "improve"):
         raise ValueError("a training-only proposal requires a fixed team")
+    if expert_model is not None:
+        if not survival_starts or mode == "improve" or (outer and not inner_budget):
+            raise ValueError(
+                "expert_model requires construct or a roster search with inner_budget and survival starts"
+            )
+        validate_model(expert_model)
     if not outer and (pool is not None or locked or excluded or cohorts or mechanisms is not None):
         raise ValueError("pool and roster constraints apply only to neighbors or pool mode")
     space = None
@@ -227,6 +236,10 @@ def optimize(
                 team_best[roster] = e
         return added
 
+    initializer = generate_survival
+    if mode == "construct" and expert_model is not None:
+        initializer = partial(expert_starts, model=expert_model)
+
     def seed_parties(rosters):
         # Only the first (symmetric) policy is safe before resolving engine lane order.
         templates = [space.request(base, r) if outer else base for r in rosters]
@@ -244,7 +257,7 @@ def optimize(
             allowance = min(42, max(2, cap // (3 * count))) if outer else min(200, max(2, cap // 4))
             for g in groups:
                 team = members(g[0][1])
-                candidates, report = generate_survival(
+                candidates, report = initializer(
                     g[0][1],
                     simulator,
                     discovery,
@@ -491,6 +504,7 @@ def optimize(
                 genesis=genesis,
                 survival_starts=survival_starts,
                 preserve_actions=preserve_actions,
+                expert_model=expert_model,
                 cold_polish=cold_polish,
                 _proposal_seed=seed,
             )

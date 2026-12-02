@@ -38,6 +38,16 @@ python -m mzq_search optimize pool battle.json --pool players.json --teams 24 --
 
 `report.json` 分别记录打满时间的次数、无倒地证据、首次倒地帧、实际 UB 数及进攻效果覆盖。若阶段一找到了五人无倒地打到超时或击破王的起轴，会另存 `survival_start.json`；它只在发现种子上验证过。超时也可能已经减员。库存服务器未返回五人终态 HP，存活指标由详细命中日志推断；缺少详细日志时状态为未知。覆盖率以实际物魔命中伤害加权，只统计能识别的进攻效果；同一次施法在同一目标上的重复事件合并。保留末段减员的高伤轴，最终排名仍按确认种子的整场均伤。跨算法比较时应另外冻结各解，在同一批独立战斗种子上配对，并区分搜索重复次数和战斗重复次数。
 
+## 用历史示范辅助固定队起轴
+
+给 `construct` 传入 `--expert-model my-model.json`。模型是本地 JSON 数组，每个元素包含唯一的 `source` 字符串及 `rows` 对象。`rows` 的五个键为角色的十进制 unitId，值为该角色按先后排列的实际 UB 帧数组。帧从开战起计，允许同帧多发，没有发动 UB 的角色填空数组。模型可由历史同王同阵容的多个版本中各选一份代表构成。
+
+```powershell
+python -m mzq_search optimize construct battle.json --expert-model my-model.json --preserve-actions --budget 240 --out runs/demo
+```
+
+程序按相同角色数检索示范，试移植首发、前三发或一段释放帧，也试将示范帧与目标队 SET 回放的同序号帧折中。未覆盖的角色保持 SET。此类候选最多占该队生存起轴预算的一半，与常规起点按相同模拟指标竞争。报告里 `survival-starts` 的 `training_candidates`、`selected` 分别记录试过和保留的起点。`neighbors` 与 `pool` 需同时使用 `--inner-budget`，此时模型只进入已选定阵容的内层构造。不给模型时沿用原有搜索。
+
 ## 角色机制库和换人
 
 从账号角色池的实际星级、技能等级和专武生成画像。角色源库、区服覆盖和中文名可以分开指定。用与 **运行中的引擎** 相同的已解密 SQLite 主数据和同一批练度；报告保留画像指纹，画像内含数据库文件哈希。角色池有练度变动时重新生成。
