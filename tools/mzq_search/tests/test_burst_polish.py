@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from mzq_search.burst_polish import propose
+from mzq_search.burst_polish import burst_hit_audit, propose
 
 
 def fixture():
@@ -80,6 +80,55 @@ class BurstPolishTests(unittest.TestCase):
         self.assertEqual(why["hit_damage"], 1234)
         self.assertEqual(why["active_events_proposed"], 1)
         self.assertEqual(baseline["UBExecTimeList"][0][0], 100.001)
+
+    def test_audits_actual_packet_when_projection_adds_a_window_but_ub_damage_falls(self):
+        request, before = fixture()
+        why = propose(request, before, family="burst")[0][1]
+        stats = before["Stats"]
+        buff = stats["BuffDebuffEvents"][0]
+        # One old cast expires as a new layer from the same action starts.
+        stats["BuffDebuffEvents"].append(dict(buff, StartFrame=90, EndFrame=121, Value=10))
+        after = deepcopy(before)
+        stats2 = after["Stats"]
+        stats2["UBTime"][0][0] = 121.001
+        stats2["TpChangeEvents"][-1]["Frame"] = 121
+        stats2["HitTraceEvents"][0].update(Frame=131, Damage=1200)
+        hit = stats2["HitTraceEvents"][0]
+        stats2["HitTraceEvents"].extend(
+            [
+                dict(hit, TargetUnitId=43),
+                dict(hit, SourceUnitId=2),
+                dict(hit, IsSlipDamage=True),
+                dict(hit, Frame=300),
+            ]
+        )
+        match = burst_hit_audit(before, after, why)
+        self.assertEqual(match["direct_boss_damage_delta"], -34)
+        old, new = (match[k]["packets"][0] for k in ("baseline", "selected"))
+        self.assertEqual(old["proposed_action_records"], [{"start": 90, "end": 121, "value": 10}])
+        self.assertEqual(new["proposed_action_records"], [{"start": 130, "end": 175, "value": None}])
+        self.assertEqual(match["selected"]["critical_hits"], 1)
+        self.assertEqual(
+            match["baseline_trace_at_projected_frame"][0]["proposed_action_records"],
+            new["proposed_action_records"],
+        )
+        self.assertEqual(match["selected"]["actor_casts"], [121.001, 300])
+
+    def test_audit_distinguishes_missing_cast_or_logs_from_zero_positive_boss_damage(self):
+        request, trace = fixture()
+        why = propose(request, trace, family="burst")[0][1]
+        changed = deepcopy(trace)
+        changed["Stats"]["BuffDebuffEvents"] = None
+        missing = burst_hit_audit(trace, changed, why)["selected"]["packets"][0]
+        self.assertIsNone(missing["matching_record_count"])
+        self.assertIsNone(missing["proposed_action_records"])
+        changed["Stats"]["HitTraceEvents"] = []
+        self.assertEqual(burst_hit_audit(trace, changed, why)["direct_boss_damage_delta"], -1234)
+        changed["Stats"]["HitTraceEvents"] = None
+        self.assertIsNone(burst_hit_audit(trace, changed, why)["direct_boss_damage_delta"])
+        changed["Stats"]["UBTime"][0] = []
+        self.assertEqual(burst_hit_audit(trace, changed, why)["selected"]["status"], "cast-missing")
+        self.assertIsNone(burst_hit_audit(trace, trace, {"family": "tp"}))
 
     def test_overflow_before_manual_cast_requires_previous_ready_crossing(self):
         baseline, trace = fixture()

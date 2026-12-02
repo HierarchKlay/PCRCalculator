@@ -45,6 +45,15 @@ def _active_count(effects, frame):
     return sum(e["StartFrame"] < frame < e["EndFrame"] for e in effects)
 
 
+def _supports_hit(event, uid, boss, actor_kinds, boss_kinds, critical):
+    kind, target = event["BuffParamKindName"], event["TargetUnitId"]
+    if event["SourceUnitId"] == uid or (not critical and "CRITICAL_DAMAGE_RATE" in kind):
+        return False
+    return (kind in actor_kinds and target == uid and event["IsBuff"]) or (
+        kind in boss_kinds and target == boss and not event["IsBuff"]
+    )
+
+
 def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
     # The spend event identifies the actual UB skill, including its equipped variant.
     groups = defaultdict(int)
@@ -60,13 +69,7 @@ def _burst_moves(uid, when, cast_skill, next_cast, boss, hits, buffs, radius):
         actor_kinds, boss_kinds = _attack_stats(physical)
         eligible = []
         for e in buffs:
-            kind, target = e["BuffParamKindName"], e["TargetUnitId"]
-            if e["SourceUnitId"] == uid or (not critical and "CRITICAL_DAMAGE_RATE" in kind):
-                continue
-            if not (
-                (kind in actor_kinds and target == uid and e["IsBuff"])
-                or (kind in boss_kinds and target == boss and not e["IsBuff"])
-            ):
+            if not _supports_hit(e, uid, boss, actor_kinds, boss_kinds, critical):
                 continue
             start, end = e["StartFrame"], e["EndFrame"]
             if end - start >= 2 and start - radius <= hit_frame <= end + radius:
@@ -206,6 +209,144 @@ def propose(request, response, limit=24, radius=180, family="both"):
     return chosen
 
 
+def _support_at(response, proposal, frame, physical=None, critical=None):
+    """Record open-interval support coverage; expired and replaced effects can share an action ID."""
+    events = (response.get("Stats") or {}).get("BuffDebuffEvents")
+    if events is None:
+        return {"matching_record_count": None, "proposed_action_records": None}
+    party = {p["unitId"] for p in response["PlayerList"]}
+    uid = proposal["unit_id"]
+    boss = response["EnemyList"][0]["unitId"]
+    active = [
+        e for e in events if e["SourceUnitId"] in party and e["StartFrame"] < frame < e["EndFrame"]
+    ]
+    actor_kinds, boss_kinds = _attack_stats(physical)
+    count = None
+    if physical is not None and critical is not None:
+        count = sum(_supports_hit(e, uid, boss, actor_kinds, boss_kinds, critical) for e in active)
+    exact = (
+        [
+            {"start": e["StartFrame"], "end": e["EndFrame"], "value": e.get("Value")}
+            for e in active
+            if e["SourceUnitId"] == proposal["source_id"]
+            and e.get("ActionId") == proposal["support_action"]
+            and e["TargetUnitId"] == proposal["target_id"]
+            and e["BuffParamKindName"] == proposal["kind"]
+            and e["IsBuff"] == (proposal["target_id"] == uid)
+        ]
+        if proposal.get("support_action") is not None
+        else None
+    )
+    return {"matching_record_count": count, "proposed_action_records": exact}
+
+
+def _cast_audit(response, proposal, boss):
+    """Associate positive direct boss hits to the paid skill between two consecutive UBs of this actor."""
+    uid, index = proposal["unit_id"], proposal["index"]
+    stats = response.get("Stats") or {}
+    lanes = [i for i, p in enumerate(response.get("PlayerList") or ()) if p.get("unitId") == uid]
+    rows = stats.get("UBTime") or []
+    if len(lanes) != 1 or lanes[0] >= len(rows) or index >= len(rows[lanes[0]]):
+        return {"status": "cast-missing"}
+    casts = rows[lanes[0]]
+    cast = int(casts[index])
+    result = {"cast": casts[index], "actor_casts": casts}
+    if sum(int(t) == cast for t in casts) != 1:
+        return {**result, "status": "cast-ambiguous-within-frame"}
+    enemies = response.get("EnemyList") or []
+    if not boss or not enemies or enemies[0].get("unitId") != boss:
+        return {**result, "status": "main-target-missing-or-different"}
+    spent = {
+        e.get("SkillId")
+        for e in stats.get("TpChangeEvents") or ()
+        if e["TargetUnitId"] == uid
+        and e["Frame"] == cast
+        and e.get("SetEnergyTypeName") == "BY_USE_SKILL"
+    }
+    if spent != {proposal["ub_skill"]}:
+        return {**result, "status": "cast-skill-unverified"}
+    if stats.get("HitTraceEvents") is None:
+        return {**result, "status": "hit-trace-missing"}
+    until = int(casts[index + 1]) if index + 1 < len(casts) else response["BattleFrames"] + 1
+    packets = {}
+    for hit in stats["HitTraceEvents"]:
+        f = hit["Frame"]
+        if not (
+            cast <= f < until
+            and hit["SourceUnitId"] == uid
+            and hit["TargetUnitId"] == boss
+            and hit.get("SkillId") == proposal["ub_skill"]
+            and hit.get("Damage", 0) > 0
+            and not hit.get("IsSlipDamage")
+        ):
+            continue
+        key = f, hit.get("DamageTypeName"), hit.get("IsCritical")
+        if key not in packets:
+            packets[key] = {
+                "frame": f,
+                "damage_type": key[1],
+                "critical": key[2],
+                "hits": 0,
+                "damage": 0,
+                **_support_at(response, proposal, f, _physical(hit), key[2]),
+            }
+        packets[key]["hits"] += 1
+        packets[key]["damage"] += hit["Damage"]
+    groups = sorted(packets.values(), key=lambda g: g["frame"])
+    return {
+        **result,
+        "status": "observed" if groups else "no-positive-direct-boss-hits",
+        "packets": groups,
+        "damage": sum(g["damage"] for g in groups),
+        "hits": sum(g["hits"] for g in groups),
+        "critical_hits": sum(g["hits"] for g in groups if g["critical"] is True),
+        "critical_unknown_hits": sum(g["hits"] for g in groups if g["critical"] is None),
+    }
+
+
+def burst_hit_audit(original, selected, proposal):
+    if proposal.get("family") != "burst":
+        return None
+    enemies = original.get("EnemyList") or []
+    boss = enemies[0].get("unitId") if enemies else None
+    before, after = (_cast_audit(r, proposal, boss) for r in (original, selected))
+    # Proposal generation groups by hit frame, damage type and critical flag. Retain all
+    # possible matches if unlike packets produce the same damage at that frame.
+    projections = []
+    for group in before.get("packets", ()):
+        if group["frame"] == proposal["hit_frame"] and group["damage"] == proposal["hit_damage"]:
+            projections.append(
+                {
+                    "damage_type": group["damage_type"],
+                    "critical": group["critical"],
+                    **_support_at(
+                        original,
+                        proposal,
+                        proposal["target_hit"],
+                        _physical({"DamageTypeName": group["damage_type"]}),
+                        group["critical"],
+                    ),
+                }
+            )
+    return {
+        "unit_id": proposal["unit_id"],
+        "ub_index": proposal["index"],
+        "ub_skill": proposal["ub_skill"],
+        "boss_id": boss,
+        "support_source_id": proposal["source_id"],
+        "support_action_id": proposal["support_action"],
+        "support_target_id": proposal["target_id"],
+        "support_kind": proposal["kind"],
+        "projected_hit_frame": proposal["target_hit"],
+        "baseline_trace_at_projected_frame": projections,
+        "baseline": before,
+        "selected": after,
+        "direct_boss_damage_delta": after["damage"] - before["damage"]
+        if "damage" in before and "damage" in after
+        else None,
+    }
+
+
 def run(
     request,
     sims,
@@ -267,6 +408,7 @@ def run(
     return {
         "trace_seed": seeds[0],
         "trace_diagnostics": diagnostics,
+        "burst_hit_audit": burst_hit_audit(trace, selected_trace, explanation),
         "screen_seeds": discovery,
         "selected": explanation,
         "budget_used": sims.used,
