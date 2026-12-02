@@ -23,6 +23,12 @@ def add_parser(sub):
         action="store_true",
         help="search partial SET and scripted UB release policies in cold modes",
     )
+    p.add_argument(
+        "--inner-budget",
+        type=int,
+        default=0,
+        help="reserve this many simulations for each of up to two finalists to build an axis from scratch",
+    )
     p.add_argument("--lock", type=int, action="append", default=[], help="required unitId (repeatable)")
     p.add_argument(
         "--exclude", type=int, action="append", default=[], help="excluded unitId (repeatable)"
@@ -90,6 +96,7 @@ def run(args):
         max_swaps=args.swaps,
         cohorts_sha256=fingerprint(cohorts),
         genesis=args.genesis,
+        inner_budget=args.inner_budget,
     )
     save(report={**context, "status": "running"})
     try:
@@ -103,6 +110,7 @@ def run(args):
             swaps=1 if args.swaps is None else args.swaps,
             cohorts=cohorts,
             genesis=args.genesis,
+            inner_budget=args.inner_budget,
             checkpoint=save,
             **settings,
         )

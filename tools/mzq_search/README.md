@@ -15,7 +15,7 @@
 cd tools/mzq_search
 python -m mzq_search optimize improve battle.json --budget 240 --out runs/improve
 python -m mzq_search optimize construct battle.json --genesis --budget 1000 --width 5 --rounds 8 --moves 32 --out runs/construct
-python -m mzq_search optimize neighbors battle.json --pool players.json --swaps 1 --budget 400 --out runs/neighbors
+python -m mzq_search optimize neighbors battle.json --pool players.json --swaps 1 --genesis --inner-budget 1000 --budget 3100 --out runs/neighbors
 python -m mzq_search optimize pool battle.json --pool players.json --teams 24 --budget 720 --out runs/pool
 ```
 
@@ -27,6 +27,7 @@ python -m mzq_search optimize pool battle.json --pool players.json --teams 24 --
    初筛中提前团灭的队伍，在淘汰前会获得一次基于阵亡日志的修复机会。考察初始队伍后，程序用本轮实测伤害拟合一个带收缩的加性模型，估计单角色及两两配合的贡献。在可行换人候选中，交替选预测分高的组合和少见的组合去实测。模型只影响搜索顺序。
 2. **读战斗日志。** 在选中的轴上另开一次详细模拟，找首个濒死至阵亡的命中、保护效果起止、技能动作被 UB 打断的位置、TP 满及物魔防变化。在同一技能之前的完整施放中估算生效时间。如果回放显示一项能覆盖致死时刻的减攻技能被 UB 截断，就提出把这次 UB 延到效果落地后。候选再经模拟验证。已有手动轴中、团灭后尚未执行的操作保留，便于救活后续打。
 3. **分配模拟次数。** 每个候选先在相同的搜索种子上跑一场。分数用于选优，UB 次数分布和结束时间用于保留不同节奏。入围者使用另一组公共种子重新排名。最终采用整场实际伤害均值作为目标。单次失败、打满率及均值分别记录。 `--teams` 控制队伍数，`--width` 控制晋级名额，`--rounds`、`--moves` 控制改轴深度和每个父轴可提出的候选数；总模拟次数受 `--budget` 限制。
+   在 `neighbors` 和 `pool` 可用 `--inner-budget N` 给最多两支队各自保留 N 场从零改轴。前者优先保住原队（原队不可行时用首支可行队）和得分最高的另一队；后者选择外层得分最高的一队与一支阵容有差异的队伍。内层使用不同的训练种子，不做独立复核，返回最佳轴。外层原有最佳轴和内层产生的轴一起进入同一轮确认；最终验证只执行一次。总预算过小时会减少保留的队数，若一支也容不下会提前报告。
 4. **在新种子上复核。** 程序先写 `frozen.json`，再比较其与 `baseline.json`。两条轴共享每一对复核种子。 `report.json` 含逐种子伤害、结束帧、胜场数、搜索过的队伍、冻结输入指纹及模拟次数。验证结果不会用于改选。建议并排比较原始均值与配对差；当阵容基准较弱时，较大的涨幅不等价于接近最优。这里只估计采样均值，桌面蓝字需另算。
 
 `--search-seed` 控制队伍抽样、初筛种子及后续种子划分；`--confirm` 和 `--holdout` 分别控制筛选和最终验证的种子数。会提前预留复核预算。详细日志和轻量评估都按实际提交的战斗场数计费。缓存会复用完全相同的请求与种子，运行报告给出实际使用量。新算法可以调用 `optimize()` 并传入同样接口的模拟器；生成算子、资源分配和最终验证分别在独立模块中。

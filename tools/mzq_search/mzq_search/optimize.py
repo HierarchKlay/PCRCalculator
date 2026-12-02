@@ -54,6 +54,31 @@ def brief(result):
     return result["OnceResult"]["currentDamage"], result["BattleFrames"]
 
 
+class _BudgetSlice:
+    """A hard local cap over the parent's counted simulation backend and cache."""
+
+    def __init__(self, parent, budget):
+        self.parent = parent
+        self.budget = budget
+        self.start = parent.used
+
+    @property
+    def used(self):
+        return self.parent.used - self.start
+
+    def many(self, pairs, detailed=False):
+        pairs = list(pairs)
+        if self.used + len(pairs) > self.budget:
+            raise ValueError("inner search exceeds its reserved budget")
+        return self.parent.many(pairs, detailed=detailed)
+
+
+def _protected_teams(space, mode, initial, leaders, seats):
+    if mode == "neighbors":
+        return [initial, *(t for t in leaders if t != initial)][:seats]
+    return space.diverse_best([(team, e.damage) for team, e in leaders.items()], seats)
+
+
 def optimize(
     base,
     mode,
@@ -70,6 +95,8 @@ def optimize(
     search_seed=20261202,
     cohorts=(),
     genesis=False,
+    inner_budget=0,
+    _proposal_seed=None,
     confirm=3,
     holdout=16,
     checkpoint=lambda **files: None,
@@ -88,6 +115,12 @@ def optimize(
     if any(type(v) is not int or v < 1 for v in (teams, width, rounds, moves, confirm, holdout)):
         raise ValueError("search sizes, confirm and holdout must be positive integers")
     outer = mode in ("pool", "neighbors")
+    if type(inner_budget) is not int or inner_budget < 0 or (inner_budget and not outer):
+        raise ValueError("inner_budget requires a nonnegative integer and an outer search mode")
+    if 0 < inner_budget < 10:
+        raise ValueError("inner_budget must allow at least ten cold-start simulations")
+    if _proposal_seed is not None and mode != "construct":
+        raise ValueError("a training-only proposal must use fixed-team construction")
     if not outer and (pool is not None or locked or excluded or cohorts):
         raise ValueError("pool and roster constraints apply only to neighbors or pool mode")
     space = None
@@ -96,8 +129,28 @@ def optimize(
             raise ValueError("supply an array of fully specified player templates in --pool")
         reference = members(base) if mode == "neighbors" else ()
         space = RosterSpace(pool, reference, locked, excluded, swaps if reference else None, search_seed)
-    finalists = max(2, width)
-    cap = simulator.budget - 2 * holdout - finalists * confirm
+    deep_slots = 0
+    if inner_budget:
+        # Reserve an extra discovery battle per child to score its proposed axis on
+        # the outer seed, plus independent final comparison seats for every child.
+        for slots in range(min(2, teams, space.count), 0, -1):
+            minimum_outer = max(16, slots * 10)
+            required = (
+                minimum_outer
+                + slots * (inner_budget + 1)
+                + 2 * holdout
+                + max(width, 2 + slots) * confirm
+            )
+            if required <= simulator.budget:
+                deep_slots = slots
+                break
+        if not deep_slots:
+            raise ValueError("budget insufficient for the requested protected inner search")
+    finalists = max(2 + deep_slots, width)
+    root_cap = simulator.budget - 2 * holdout - finalists * confirm
+    cap = root_cap - deep_slots * (inner_budget + 1)
+    if _proposal_seed is not None:
+        cap = simulator.budget  # A child supplies one proposal and spends no held-out seeds.
     minimum = 8 if mode == "improve" else (16 if outer else 10)
     if cap < minimum:
         raise ValueError(
@@ -105,6 +158,8 @@ def optimize(
         )
     seeds = random.Random(search_seed).sample(range(1, 2**31 - 1), 1 + confirm + holdout)
     discovery, confirm_seeds, holdout_seeds = seeds[0], seeds[1 : 1 + confirm], seeds[1 + confirm :]
+    if _proposal_seed is not None:
+        discovery = _proposal_seed
     entries, seen, team_best, stages = [], {}, {}, []
 
     def screen(candidates, quota=None):
@@ -247,10 +302,81 @@ def optimize(
             }
         )
 
+    outer_leader = max(entries, key=lambda e: e.damage)
+    if _proposal_seed is not None:
+        return outer_leader
+
+    # Holdout seeds are never passed to a child. Each child starts afresh from the
+    # selected roster's own neutral SET controller, even when an outer axis exists.
+    protected = [baseline, outer_leader]
+    if deep_slots:
+        cap = root_cap
+        excluded_seeds = set(seeds)
+        rng = random.Random(f"{search_seed}/protected-construction")
+        leaders = dict(sorted(team_best.items(), key=lambda row: -row[1].damage))
+        selected = _protected_teams(space, mode, members(baseline.request), leaders, deep_slots)
+        inner_width = min(5, max(2, width))
+        inner_moves = max(32, moves)
+        inner_rounds = max(8, rounds, (inner_budget - 1) // (inner_width * inner_moves) + 1)
+        children = []
+        for team in selected:
+            seed = rng.randrange(1, 2**31 - 1)
+            while seed in excluded_seeds:
+                seed = rng.randrange(1, 2**31 - 1)
+            excluded_seeds.add(seed)
+            child = _BudgetSlice(simulator, inner_budget)
+            proposal = optimize(
+                space.request(base, team),
+                "construct",
+                child,
+                width=inner_width,
+                moves=inner_moves,
+                rounds=inner_rounds,
+                genesis=genesis,
+                _proposal_seed=seed,
+            )
+            child_calls = child.used
+            key = fingerprint(proposal.request)
+            screen([("inner/" + proposal.label, proposal.request)])
+            protected.append(seen[key])
+            children.append(
+                dict(
+                    team=team,
+                    seed=seed,
+                    cap=inner_budget,
+                    simulations=child_calls,
+                    proposal_sha256=key,
+                    child_discovery=proposal.damage,
+                    outer_discovery=seen[key].damage,
+                )
+            )
+        stages.append(
+            dict(
+                stage="protected-construction",
+                children=children,
+                used=simulator.used,
+                outer_leader_sha256=fingerprint(outer_leader.request),
+                width=inner_width,
+                moves=inner_moves,
+                rounds=inner_rounds,
+            )
+        )
+
     # The ranking target is expected whole-battle damage; archive diversity only guides exploration.
-    qualifying = [baseline] + [e for e in spread(entries, finalists) if e is not baseline][
-        : finalists - 1
-    ]
+    if deep_slots:
+        qualifying = []
+        unique = set()
+        for e in protected + spread(entries, finalists):
+            key = fingerprint(e.request)
+            if key not in unique:
+                qualifying.append(e)
+                unique.add(key)
+            if len(qualifying) == finalists:
+                break
+    else:
+        qualifying = [baseline] + [e for e in spread(entries, finalists) if e is not baseline][
+            : finalists - 1
+        ]
     confirm_trials = simulator.many([(e.request, s) for e in qualifying for s in confirm_seeds])
     means = [
         mean(brief(r)[0] for r in confirm_trials[i : i + confirm])
