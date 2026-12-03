@@ -13,6 +13,7 @@ from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
 from .expert_starts import expert_starts, validate_model
+from .demo_windows import demonstration_blocks, joint_demo_moves
 from .refinement import equivalent, freeze_observed, toggle_one
 from .role_swaps import critical_roles, guide_composition, guide_swaps
 from .survival import survival_metrics, survival_starts as generate_survival
@@ -103,6 +104,7 @@ def optimize(
     survival_starts=True,
     preserve_actions=False,
     expert_model=None,
+    joint_windows=False,
     mechanisms=None,
     cold_polish=True,
     inner_budget=0,
@@ -135,8 +137,12 @@ def optimize(
         raise ValueError("inner_budget must allow at least ten cold-start simulations")
     if _proposal_seed is not None and mode not in ("construct", "improve"):
         raise ValueError("a training-only proposal requires a fixed team")
+    if joint_windows and expert_model is None:
+        raise ValueError("joint_windows requires an expert_model")
     if expert_model is not None:
-        if not survival_starts or mode == "improve" or (outer and not inner_budget):
+        if (mode == "improve" and not joint_windows) or (
+            mode != "improve" and (not survival_starts or (outer and not inner_budget))
+        ):
             raise ValueError(
                 "expert_model requires construct or a roster search with inner_budget and survival starts"
             )
@@ -208,6 +214,7 @@ def optimize(
     cap -= polish_reserve
     entries, seen, team_best, stages = [], {}, {}, []
     phase_one = {}
+    block_index = {}
     promoted = []
     count = 1
 
@@ -417,6 +424,21 @@ def optimize(
             if genesis:
                 policies = genesis_moves(e.request, r, limit=moves, generation=generation)
                 variants = interleave((policies, variants))[:moves]
+            if joint_windows and not outer and moves >= 3:
+                team = members(e.request)
+                if team not in block_index:
+                    horizon = int(e.request.get("BattleTime") or 90) * 60 - 1
+                    block_index[team] = demonstration_blocks(expert_model, team, horizon)
+                donors = joint_demo_moves(
+                    e.request, r, block_index[team], generation=generation, limit=moves // 3
+                )
+                # Keep two ordinary choices for every additional learned proposal.
+                if donors:
+                    combined = []
+                    for offset, donor in enumerate(donors):
+                        combined.extend(variants[2 * offset : 2 * offset + 2])
+                        combined.append(donor)
+                    variants = (combined + variants[2 * len(donors) :])[:moves]
             groups.append(variants)
         new = screen(interleave(groups), min(cap - simulator.used, max(1, allowance - len(parents))))
         stages.append(
@@ -430,6 +452,12 @@ def optimize(
                 "used": simulator.used,
             }
         )
+
+        if joint_windows and not outer:
+            stages[-1]["demonstration_trials"] = [
+                {"label": e.label, "damage": e.damage, "sha256": fingerprint(e.request)}
+                for e in new if e.label.startswith(("demo-window-", "demo-team-"))
+            ]
 
     if polish_reserve:
         cap = polish_cap
@@ -456,6 +484,8 @@ def optimize(
                 moves=moves,
                 survival_starts=False,
                 cold_polish=False,
+                expert_model=expert_model if joint_windows else None,
+                joint_windows=joint_windows,
                 _proposal_seed=discovery,
             )
             polish_used = engine.used
@@ -505,6 +535,7 @@ def optimize(
                 survival_starts=survival_starts,
                 preserve_actions=preserve_actions,
                 expert_model=expert_model,
+                joint_windows=joint_windows,
                 cold_polish=cold_polish,
                 _proposal_seed=seed,
             )

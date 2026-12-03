@@ -130,3 +130,7 @@ python -m unittest discover -s tests -v
 
 - [PCRCalculatorServer/API.md](../../PCRCalculatorServer/API.md)
 - [帧模式输入队列](../../Assets/Scrips/Elements/Battle/AutoubManager.cs)
+
+### 多角色示范邻域
+
+给已有的 `--expert-model` 加上 `--joint-windows`，可在固定队从零构造和给定轴优化中同时修改几名角色的 UB 操作。算法在示范中查找 90 帧内有多名队员开 UB 的时刻，取前后约 8 秒的共同片段，按当前实放帧作同一时间平移，保留各角色相对先后；也会尝试共享角色的整轨组合。每轮最多使用三分之一的候选名额，是否晋级由战斗模拟决定。五人均有示范时会尝试保留其中一人的当前操作。阵容搜索启用受保护的固定队内层搜索后也可使用此参数。
