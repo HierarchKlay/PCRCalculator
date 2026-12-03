@@ -1,4 +1,4 @@
-# MZQ 摸轴实验基座 0.3
+# MZQ 摸轴实验基座 0.4
 
 输入一个 PCRCalculator 战斗请求，Python 程序通过发行版 .NET 服务的 `/simulate` 生成并评价候选。需要 Python 3.10 或更新版本，仅使用标准库。在本目录执行命令。Unity 编辑器与 LLM 均为可选。
 
@@ -65,6 +65,39 @@ python -m mzq_search optimize pool environment.json --pool players.json --mechan
 
 后续新经验的检索、反例记录和算子晋级流程见 [摸轴实验中的经验记录](AGENTS.md)。
 
+## 检查两条轴从哪里开始走岔
+
+在本目录执行以下命令。输入为单场 `/simulate` 的**返回值**（可包在单元素数组内）。建议两条轴使用同一引擎、资源、战斗设置、队伍练度和战斗种子，均开启详细日志。当前搜索器详细模式使用 `CalcStats=383`。仅检查历史回包时，无需启动服务。
+
+```sh
+python -m mzq_search diagnose baseline_trace.json --candidate candidate_trace.json --out diff.json
+python -m mzq_search diagnose baseline_trace.json --candidate candidate_trace.json --checks my_checks.json --out diagnosis.json
+```
+
+`comparison` 检查回包可见的种子、参战单位和养成等字段，再分别对齐实际 UB、TP 收支、TP 跨满、技能开始、命中、每个队员首次被打到零血以及战斗结束。每条事件流均报告共同前缀和第一个差异。`full` 包含伤害和实际 TP 等数值，`structure` 关注事件帧、参与者和动作。多个表同帧出现变化时并列报告。归因还需要控制变量复跑。服务、数据库版本及回包未映出的请求参数由实验者核对。
+
+可以只给一条回放和 `--checks`。[示例配置](examples/replay_checks.json) 使用虚构 ID，实际操作时用自己的角色、动作、目标部位和时间窗替换。`hit` 可按来源、目标、技能、动作和部位计命中行，同一跳命中多个部位可有多行。`tp` 可按来源、目标、技能、TP 变动类型、实际增量下限或是否使能量跨过就绪门槛筛选。起止帧均包含端点，`min_count` 默认 1。`before_event` 指定同一窗口内首个必须出现的锚点。两事件在同表同帧时可使用表内顺序，跨表同帧先后不明。结果带匹配帧和 `pass / fail / unknown`，轻量回包中的空表无法证明事件缺失。检查结果可用来决定下一个对照实验，各候选的分数仍取整场模拟结果。
+
+### 检查两处操作是否互相影响
+
+固定同阵容、练度和其余设置，另存只改 A、只改 B 的两份手动 UB 请求。下列命令自动合成同时改 A 和 B 的请求，在指定战斗种子上各打四场。A 和 B 可以各含多处改动，两者应作用于不同的手动 UB 项，合并后的各轨仍须有序。可由 Agent 根据首次分歧挑两个值得试的操作。
+
+```sh
+python -m mzq_search.axis_factorial baseline.json only-a.json only-b.json --seeds 17 43 --out interaction.json
+```
+
+对每个种子分别计算 `DAB - DA - DB + D0` 再取均值，正值表示同时改比把两个单改收益相加多出的伤害，负值表示少出的伤害。若要判断是哪项游戏机制产生交互，可用 `diagnose` 对照命中和 TP，再另设干预。
+
+## 把攻击领域的末跳赶在结束前
+
+已有手动轴可以启用 `--field-deadline`，例如在本目录运行：
+
+```sh
+python -m mzq_search optimize improve battle.json --field-deadline --budget 240 --out runs/deadline
+```
+
+该算子查找打到超时的回放，从一段能辨认来源的攻击领域伤害估计首跳延迟和跳伤周期。在同一动作、目标和部位已有更多跳数的旁证时，推算来不及结算的下一跳距离结束差几帧，尝试把对应的一发 UB 或相邻几发一起提前。同帧多部位按一跳处理，无法区分重叠来源时放弃对应推算。实际 TP、对其他队员和前序循环的影响，由公共搜索预算内的重新模拟验证。报告内 `field_deadline_trials` 记录实际送评的操作及预测依据。固定队从零建轴得到可辨认的手动操作后也可使用，默认关闭。
+
 ## 源码入口
 
 | 文件 | 职责 |
@@ -76,6 +109,8 @@ python -m mzq_search optimize pool environment.json --pool players.json --mechan
 | `mzq_search/roster.py`、`mzq_search/roster_model.py` | 角色池与约束、可行队伍采样、邻域换人和候选排序 |
 | `mzq_search/search_sim.py` | 引擎调用、种子及角色顺序校验、模拟预算与去重 |
 | `mzq_search/search_cli.py` | 命令行和可重放的输入、报告、冻结轴 |
+| `mzq_search/replay_diff.py`、`mzq_search/replay_checks.py` | 对齐同条件回放、逐条检验指定的机制事件 |
+| `mzq_search/field_deadline.py` | 根据攻击领域的实际跳伤周期及战斗截止帧生成候选 |
 | `mzq_search/operators.py`、`mzq_search/evaluate.py` | 指定实验配方时使用的显式换序、块平移及配对评分 |
 
 新的子命令提供无需事先指定改动位置的搜索。原有 `plan`、`run` 和 D5 配方也可继续使用。研究依据见[搜索方法说明](experiments/research-notes.md)。

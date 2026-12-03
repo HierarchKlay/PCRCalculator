@@ -74,9 +74,16 @@ def main():
                            help="Actual MZQ build and battle-data version used for the run")
     from . import search_cli
     search_cli.add_parser(sub)
+    diagnose = sub.add_parser("diagnose", help="inspect archived /simulate responses offline")
+    diagnose.add_argument("baseline", help="single battle response JSON")
+    diagnose.add_argument("--candidate", help="second response for a paired comparison")
+    diagnose.add_argument("--checks", help="JSON file containing event checks")
+    diagnose.add_argument("--out", help="write the report to a new file (default: stdout)")
     args = parser.parse_args()
     if args.mode == "optimize":
         return search_cli.run(args)
+    if args.mode == "diagnose":
+        return diagnose_replays(args)
     original, recipe = load_problem(args)
     # Validate every stage against the initial request. Later stages are regenerated on the winner.
     previews = [propose(original, stage) for stage in recipe["stages"]]
@@ -131,6 +138,40 @@ def main():
         report["error"] = str(exc)
         write(output/"report.json", report)
         raise
+
+
+def diagnose_replays(args):
+    from .replay_checks import evaluate_replay_checks
+    from .replay_diff import compare_replays
+
+    if args.checks is None and args.candidate is None:
+        raise ValueError("diagnose requires --candidate, --checks, or both")
+
+    responses = {}
+    for side in ("baseline", "candidate"):
+        path = getattr(args, side)
+        if path is None:
+            continue
+        response = read(path)
+        if isinstance(response, list) and len(response) == 1:
+            response = response[0]
+        if not isinstance(response, dict) or "Success" not in response:
+            raise ValueError(f"{side}: expected a single /simulate response, including Success")
+        responses[side] = response
+
+    report = {"schema": 1, "response_sha256": {k: checksum(v) for k, v in responses.items()}}
+    if args.checks is not None:
+        spec = read(args.checks)
+        report["checks_sha256"] = checksum(spec)
+        report["checks"] = {k: evaluate_replay_checks(v, spec) for k, v in responses.items()}
+    if "candidate" in responses:
+        report["comparison"] = compare_replays(responses["baseline"], responses["candidate"])
+    rendered = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    if args.out:
+        with Path(args.out).open("x", encoding="utf-8") as out:
+            out.write(rendered + "\n")
+    else:
+        print(rendered)
 
 
 if __name__ == "__main__":

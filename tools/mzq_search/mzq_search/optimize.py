@@ -14,6 +14,7 @@ from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
 from .expert_starts import expert_starts, validate_model
+from .field_deadline import propose as field_deadline_proposals
 from .demo_windows import demonstration_blocks, joint_demo_moves
 from .refinement import equivalent, freeze_observed, toggle_one
 from .role_swaps import critical_roles, guide_composition, guide_swaps
@@ -37,6 +38,7 @@ class Entry:
     damage: int
     signature: tuple
     end: int
+    field_trial: dict | None = None
 
 
 def spread(entries, n):
@@ -114,6 +116,7 @@ def optimize(
     preserve_actions=False,
     expert_model=None,
     joint_windows=False,
+    field_deadline=False,
     mechanisms=None,
     party_frameworks=None,
     boss_tags=(),
@@ -431,7 +434,7 @@ def optimize(
         allowance = max(2, remaining // (rounds - generation))
         parents = parents[: max(1, allowance // 2)]
         results = simulator.many([(e.request, discovery) for e in parents], detailed=True)
-        groups, traces = [], []
+        groups, traces, field_evidence = [], [], {}
         for e, r in zip(parents, results):
             victim, _, _ = archive_key(r)
             traces.append(
@@ -471,6 +474,16 @@ def optimize(
                         combined.extend(variants[2 * offset : 2 * offset + 2])
                         combined.append(donor)
                     variants = (combined + variants[2 * len(donors) :])[:moves]
+            if field_deadline:
+                suggestions = field_deadline_proposals(e.request, r, limit=max(1, moves // 4))
+                if suggestions:
+                    field_moves = []
+                    for label, trial, evidence in suggestions:
+                        field_moves.append((label, trial))
+                        field_evidence.setdefault((label, fingerprint(trial)), dict(
+                            parent_sha256=traces[-1]["parent_sha256"], **evidence,
+                        ))
+                    variants = interleave((field_moves, variants))[:moves]
             groups.append(variants)
         new = screen(interleave(groups), min(cap - simulator.used, max(1, allowance - len(parents))))
         stages.append(
@@ -485,6 +498,15 @@ def optimize(
             }
         )
 
+        if field_deadline:
+            trials = []
+            for entry in new:
+                key = fingerprint(entry.request)
+                evidence = field_evidence.get((entry.label, key))
+                if evidence:
+                    entry.field_trial = dict(label=entry.label, damage=entry.damage, sha256=key, **evidence)
+                    trials.append(entry.field_trial)
+            stages[-1]["field_deadline_trials"] = trials
         if joint_windows and not outer:
             stages[-1]["demonstration_trials"] = [
                 {"label": e.label, "damage": e.damage, "sha256": fingerprint(e.request)}
@@ -518,6 +540,7 @@ def optimize(
                 cold_polish=False,
                 expert_model=expert_model if joint_windows else None,
                 joint_windows=joint_windows,
+                field_deadline=field_deadline,
                 _proposal_seed=discovery,
             )
             polish_used = engine.used
@@ -533,6 +556,9 @@ def optimize(
                     "simulations": polish_used,
                 }
             )
+            if refined.field_trial:
+                stages[-1]["selected_field_deadline"] = refined.field_trial
+                seen[fingerprint(refined.request)].field_trial = refined.field_trial
     outer_leader = max(entries, key=lambda e: e.damage)
     if _proposal_seed is not None:
         return outer_leader
@@ -568,6 +594,7 @@ def optimize(
                 preserve_actions=preserve_actions,
                 expert_model=expert_model,
                 joint_windows=joint_windows,
+                field_deadline=field_deadline,
                 cold_polish=cold_polish,
                 _proposal_seed=seed,
             )
@@ -586,6 +613,8 @@ def optimize(
                     outer_discovery=seen[key].damage,
                 )
             )
+            if proposal.field_trial:
+                children[-1]["selected_field_deadline"] = proposal.field_trial
         stages.append(
             dict(
                 stage="protected-construction",

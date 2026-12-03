@@ -57,6 +57,10 @@ def add_parser(sub):
     )
     p.add_argument("--expert-model", help="private demonstration model for fixed-team cold construction")
     p.add_argument("--joint-windows", action="store_true", help="transfer coordinated UB windows or whole tracks from the expert model during refinement")
+    p.add_argument(
+        "--field-deadline", action="store_true",
+        help="advance manual UBs when an observed periodic attack field could land another tick before timeout",
+    )
     p.add_argument("--lock", type=int, action="append", default=[], help="required unitId (repeatable)")
     p.add_argument(
         "--exclude", type=int, action="append", default=[], help="excluded unitId (repeatable)"
@@ -153,6 +157,8 @@ def run(args):
         context["expert_model_sha256"] = fingerprint(expert_model)
     if args.joint_windows:
         context["joint_windows"] = True
+    if args.field_deadline:
+        context["field_deadline"] = True
     save(report={**context, "status": "running"})
     try:
         result = optimize(
@@ -172,6 +178,7 @@ def run(args):
             boss_tags=args.boss_tag,
             expert_model=expert_model,
             joint_windows=args.joint_windows,
+            field_deadline=args.field_deadline,
             cold_polish=args.cold_polish,
             inner_budget=args.inner_budget,
             checkpoint=save,

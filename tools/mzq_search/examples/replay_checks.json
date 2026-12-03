@@ -1,0 +1,16 @@
+{
+  "checks": [
+    {
+      "name": "计时结束前在指定部位落下最后一击",
+      "event": {"kind": "hit", "source_unit_id": 10, "action_id": 17, "part": 1},
+      "from_frame": 5340,
+      "by_frame": 5399
+    },
+    {
+      "name": "指定队友的充能在主力开UB前使其就绪",
+      "event": {"kind": "tp", "source_unit_id": 11, "target_unit_id": 10, "crossed_ready": true, "min_applied": 1},
+      "before_event": {"kind": "tp", "target_unit_id": 10, "tp_type": "BY_USE_SKILL"},
+      "by_frame": 1200
+    }
+  ]
+}
