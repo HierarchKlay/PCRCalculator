@@ -35,6 +35,10 @@ def add_parser(sub):
         "--mechanisms", help="JSON profiles generated from the game database for this party pool"
     )
     p.add_argument(
+        "--party-frameworks", help="private role, candidate and partner catalog for pool or neighbors search"
+    )
+    p.add_argument("--boss-tag", action="append", default=[], help="verified encounter feature (repeatable)")
+    p.add_argument(
         "--survival-starts",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -93,6 +97,12 @@ def run(args):
     profiles = (
         json.loads(Path(args.mechanisms).read_text(encoding="utf-8-sig")) if args.mechanisms else None
     )
+    frameworks = (
+        json.loads(Path(args.party_frameworks).read_text(encoding="utf-8-sig"))
+        if args.party_frameworks else None
+    )
+    if args.party_frameworks and not isinstance(frameworks, dict):
+        raise ValueError("party-frameworks requires a catalog object")
     expert_model = (
         json.loads(Path(args.expert_model).read_text(encoding="utf-8-sig"))
         if args.expert_model
@@ -136,6 +146,9 @@ def run(args):
         mechanism_profiles_sha256=fingerprint(profiles) if profiles is not None else None,
         inner_budget=args.inner_budget,
     )
+    if frameworks is not None:
+        context["party_frameworks_sha256"] = fingerprint(frameworks)
+        context["boss_tags"] = sorted(set(args.boss_tag))
     if expert_model is not None:
         context["expert_model_sha256"] = fingerprint(expert_model)
     if args.joint_windows:
@@ -155,6 +168,8 @@ def run(args):
             survival_starts=args.survival_starts,
             preserve_actions=args.preserve_actions,
             mechanisms=profiles,
+            party_frameworks=frameworks,
+            boss_tags=args.boss_tag,
             expert_model=expert_model,
             joint_windows=args.joint_windows,
             cold_polish=args.cold_polish,

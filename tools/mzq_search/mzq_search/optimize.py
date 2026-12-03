@@ -9,6 +9,7 @@ import random
 from statistics import mean
 
 from .axis_search import archive_key, initial_axes, neighbors
+from .party_frameworks import compose
 from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
@@ -85,6 +86,14 @@ def _protected_teams(space, mode, initial, leaders, seats):
     return space.diverse_best([(team, e.damage) for team, e in leaders.items()], seats)
 
 
+def _with_framework_proposals(existing, proposed, limit, protected=None):
+    """Keep the feasible reference first; share remaining seats with the normal search."""
+    reserved = [protected] if protected is not None else []
+    guided = [team for team in proposed if team != protected]
+    seats = (limit - len(reserved) + 1) // 2
+    return list(dict.fromkeys(reserved + guided[:seats] + existing + guided))[:limit]
+
+
 def optimize(
     base,
     mode,
@@ -106,6 +115,8 @@ def optimize(
     expert_model=None,
     joint_windows=False,
     mechanisms=None,
+    party_frameworks=None,
+    boss_tags=(),
     cold_polish=True,
     inner_budget=0,
     _proposal_seed=None,
@@ -149,6 +160,10 @@ def optimize(
         validate_model(expert_model)
     if not outer and (pool is not None or locked or excluded or cohorts or mechanisms is not None):
         raise ValueError("pool and roster constraints apply only to neighbors or pool mode")
+    if party_frameworks is not None and not outer:
+        raise ValueError("party_frameworks applies only to neighbors or pool mode")
+    if boss_tags and party_frameworks is None:
+        raise ValueError("boss_tags requires party_frameworks")
     space = None
     if outer:
         if not isinstance(pool, list) or not pool:
@@ -314,6 +329,12 @@ def optimize(
             stages.append(
                 {"stage": "mechanism-composition", "diversity_seats": n_free, "initial": rosters}
             )
+        proposals = []
+        if party_frameworks is not None:
+            proposals = compose(party_frameworks, space, count, boss_tags=boss_tags)
+            guided = [tuple(row["team"]) for row in proposals]
+            protected = space.reference if space.reference in rosters else None
+            rosters = _with_framework_proposals(rosters, guided, n_init, protected)
         baseline = seed_parties(rosters)[0]
         parents = space.diverse_best([(k, v.damage) for k, v in team_best.items()], width)
         seats = count - len(rosters)
@@ -347,8 +368,19 @@ def optimize(
             chosen = set(rosters).union(extra)
             extra.extend(r for r in space.initial(count, cohorts=cohorts) if r not in chosen)
             extra = extra[:seats]
+        if proposals and seats:
+            initial_set = set(rosters)
+            guided = [tuple(row["team"]) for row in proposals if tuple(row["team"]) not in initial_set]
+            extra = _with_framework_proposals(extra, guided, seats)
         if extra:
             seed_parties(extra)
+        if party_frameworks is not None:
+            stages.append({
+                "stage": "party-frameworks",
+                "boss_tags": sorted(set(boss_tags)),
+                "proposals": len(proposals),
+                "tested": [row for row in proposals if tuple(row["team"]) in team_best],
+            })
     stages.append(
         {
             "stage": "initial",

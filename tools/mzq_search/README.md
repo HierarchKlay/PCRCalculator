@@ -140,3 +140,41 @@ python -m unittest discover -s tests -v
 从本目录运行 `python -m mzq_search.frameworks catalog.json --profile new_boss.json --limit 5`。也可用 `--encounter 123` 查询已入库的王。默认只投票给目标月份之前实录过的完整五人组，并排除目标模型跨月的全部记录。每个历史配置等权、配置内各队均分，默认按优势属性重合加权。输出候选五人、来源及各项相似度。得分是检索票数，伤害要另行回放。`--mode popular` 查看不计属性的流行队，`--mode mechanisms` 试验六类机制相似度加权。该选项在历史整王留出评测中未稳定改善前五候选。`--explain` 显示供体与新王共有和仅新王具有的机制标签。`--retrospective` 放开月份限制。
 
 外部 JSON 目录使用 `{"schema":1,"profiles":[...],"cases":[...]}`。每个 profile 提供正整数 `encounter`、`model`、月份 `month`（YYYY-MM）及七个字符串数组 `weakness`、`parts`、`stats`、`ub_actions`、`main_actions`、`target_counts`、`description`。按相同词表填标签；双方均空的机制项跳过，只有一方有标签按零重合。每个 case 是含 `encounter` 与五个不同角色整数 ID 组成的 `team` 的对象。目录与新王使用同一套标签口径。模型只读，不改变既有摸轴搜索。
+
+### 按打法和角色分工组建五人队
+
+场景 1（账号角色池）和场景 2（给定五人搜邻域）可以读取私有组队框架。每个框架声明要解决的具体问题，例如“能打两个计伤部位”“主力出手时能维持满血”。每项列候选角色、证据权重和证据出处。同一个人可同时承担多项职责。以下数字是用于说明格式的虚构角色 ID。
+
+```json
+{
+  "schema": 1,
+  "frameworks": [{
+    "id": "范围主核与定向支援",
+    "required_boss_tags": ["多计伤部位"],
+    "roles": [
+      {"id": "多部位输出", "candidates": [{"unit": 1, "weight": 3, "evidence": "逐击记录中覆盖全部计伤部位"}, {"unit": 2}]},
+      {"id": "实发前充能", "min": 2, "candidates": [{"unit": 3}, {"unit": 4}, {"unit": 5}]},
+      {"id": "爆发前满血", "candidates": [{"unit": 3, "min_build": {"rarity": 6}}, {"unit": 6}]},
+      {"id": "增伤", "candidates": [{"unit": 4}, {"unit": 7}]}
+    ],
+    "incompatible": [[2, 5]],
+    "requires_any": [{"unit": 1, "partners": [3, 6]}]
+  }]
+}
+```
+
+`min` 为所需的不同提供者人数，默认 1，0 表示可选。多个职责可以共用一人。权重默认 1，可用非负数表达同一框架内的证据偏好。核心必须出场时可用单候选的必选职责；两人不能同上时用 `incompatible`；某人出场就至少要有指定伙伴中的一人时用 `requires_any`。只有全部 `required_boss_tags` 均由调用者确认的框架参与组队。可以在分类时把某个召唤体列为“可被命中”但不给“多计伤部位”标签。
+
+候选的可选 `min_build` 按职责检查最低练度，支持整数 `level`、`rarity`、`rank`、`uniqueEqLv`、`uniqueEq2Lv`。缺失对应字段或数值不足时，该角色仍可通过自己满足的其他职责入队。只传 ID 无法取得有练度门槛的职责资格。
+
+从本目录运行以下命令。预览接受完整角色对象或账号可用的 ID 数组，真实战斗的 `--pool` 需要含练度的完整角色对象。
+
+```sh
+python -m mzq_search.party_frameworks roles.json --pool account.json --boss-tag 多计伤部位 --limit 10
+python -m mzq_search optimize pool battle.json --pool account.json --party-frameworks roles.json --boss-tag 多计伤部位 --teams 12 --budget 300 --out runs/framework-pool
+python -m mzq_search optimize neighbors battle.json --pool account.json --party-frameworks roles.json --boss-tag 多计伤部位 --swaps 1 --teams 8 --budget 240 --out runs/framework-neighbors
+```
+
+每个框架从证据候选中挑出五个不同的可用角色，保留账号的锁人、排除和换人半径。在邻域中允许保留未在框架中标注职责的原队员。每项职责取本队权重最高的前 `min` 人相加，可选职责取第一人。平分时依次比较每位成员最强职责的权重合计、换人数量和角色 ID。多个适用框架按输入顺序轮流贡献候选并去重。这个分数只决定送哪些阵容去搜索。队员站位、充能是否落在主核、伤害和生存仍要由真实模拟检验。
+
+真实搜索将框架候选与常规探索分享名额，保留可行的原队用于邻域对照。不同框架可以给出此前没有整队出现过的组合。最终报告 `stages` 的 `party-frameworks` 条目标出实际测试到的匹配阵容、每个职责由谁提供、伙伴条件，以及相对原队的进出角色。缺人或对应王标签未满足时，常规探索继续。
