@@ -134,3 +134,9 @@ python -m unittest discover -s tests -v
 ### 多角色示范邻域
 
 给已有的 `--expert-model` 加上 `--joint-windows`，可在固定队从零构造和给定轴优化中同时修改几名角色的 UB 操作。算法在示范中查找 90 帧内有多名队员开 UB 的时刻，取前后约 8 秒的共同片段，按当前实放帧作同一时间平移，保留各角色相对先后；也会尝试共享角色的整轨组合。每轮最多使用三分之一的候选名额，是否晋级由战斗模拟决定。五人均有示范时会尝试保留其中一人的当前操作。阵容搜索启用受保护的固定队内层搜索后也可使用此参数。
+
+### 用开打前的王机制检索历史五人组
+
+从本目录运行 `python -m mzq_search.frameworks catalog.json --profile new_boss.json --limit 5`。也可用 `--encounter 123` 查询已入库的王。默认只投票给目标月份之前实录过的完整五人组，并排除目标模型跨月的全部记录。每个历史配置等权、配置内各队均分，默认按优势属性重合加权。输出候选五人、来源及各项相似度。得分是检索票数，伤害要另行回放。`--mode popular` 查看不计属性的流行队，`--mode mechanisms` 试验六类机制相似度加权。该选项在历史整王留出评测中未稳定改善前五候选。`--explain` 显示供体与新王共有和仅新王具有的机制标签。`--retrospective` 放开月份限制。
+
+外部 JSON 目录使用 `{"schema":1,"profiles":[...],"cases":[...]}`。每个 profile 提供正整数 `encounter`、`model`、月份 `month`（YYYY-MM）及七个字符串数组 `weakness`、`parts`、`stats`、`ub_actions`、`main_actions`、`target_counts`、`description`。按相同词表填标签；双方均空的机制项跳过，只有一方有标签按零重合。每个 case 是含 `encounter` 与五个不同角色整数 ID 组成的 `team` 的对象。目录与新王使用同一套标签口径。模型只读，不改变既有摸轴搜索。
