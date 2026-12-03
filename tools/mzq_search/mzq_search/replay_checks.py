@@ -20,15 +20,18 @@ _FIELDS = {
     "source_unit_id": "SourceUnitId",
     "target_unit_id": "TargetUnitId",
     "skill_id": "SkillId",
+    "skill_ids": "SkillId",
     "action_id": "ActionId",
+    "action_ids": "ActionId",
     "part": "TargetPartsIndex",
     "crossed_ready": "CrossedReady",
     "min_applied": "AppliedDelta",
+    "min_remaining_hp": "RemainingHp",
     "tp_type": "SetEnergyTypeName",
 }
-_COMMON = {"kind", "source_unit_id", "target_unit_id", "skill_id"}
+_COMMON = {"kind", "source_unit_id", "target_unit_id", "skill_id", "skill_ids"}
 _ALLOWED = {
-    "hit": _COMMON | {"action_id", "part"},
+    "hit": _COMMON | {"action_id", "action_ids", "part", "min_remaining_hp"},
     "tp": _COMMON | {"crossed_ready", "min_applied", "tp_type"},
 }
 
@@ -52,7 +55,7 @@ def _number(value):
 def _valid_field(name, value):
     if name == "crossed_ready":
         return type(value) is bool
-    if name == "min_applied":
+    if name in ("min_applied", "min_remaining_hp"):
         return _number(value)
     if name == "tp_type":
         return isinstance(value, str) and bool(value.strip())
@@ -63,8 +66,15 @@ def _validate_event(event, path):
     if not isinstance(event, dict) or event.get("kind") not in ("hit", "tp"):
         raise ValueError(f"{path}.kind must be hit or tp")
     _object(event, _ALLOWED[event["kind"]], path)
+    for field in ("skill", "action"):
+        plural = field + "_ids"
+        if plural in event:
+            values = event[plural]
+            if (field + "_id" in event or not isinstance(values, list) or not values
+                    or any(not _integer(i, 0) for i in values) or len(set(values)) != len(values)):
+                raise ValueError(f"{path}.{plural} requires distinct IDs and excludes the singular selector")
     for key, value in event.items():
-        if key != "kind" and not _valid_field(key, value):
+        if key not in ("kind", "skill_ids", "action_ids") and not _valid_field(key, value):
             raise ValueError(f"invalid {path}.{key}: {value!r}")
 
 
@@ -144,7 +154,12 @@ def _observe(trace, event, start, end):
             if not _valid_field(key, actual):
                 uncertain = True
             else:
-                matches = actual >= expected if key == "min_applied" else actual == expected
+                if key in ("skill_ids", "action_ids"):
+                    matches = actual in expected
+                elif key in ("min_applied", "min_remaining_hp"):
+                    matches = actual >= expected
+                else:
+                    matches = actual == expected
                 if not matches:
                     break
         else:

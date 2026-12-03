@@ -10,6 +10,7 @@ from statistics import mean
 
 from .axis_search import archive_key, initial_axes, neighbors
 from .party_frameworks import compose
+from .duty_feedback import observe_duties, repair_swaps, validate_duties
 from .roster import RosterSpace
 from .roster_model import guide_children
 from .segments import segment_moves
@@ -119,6 +120,7 @@ def optimize(
     field_deadline=False,
     mechanisms=None,
     party_frameworks=None,
+    duty_checks=None,
     boss_tags=(),
     cold_polish=True,
     inner_budget=0,
@@ -163,6 +165,10 @@ def optimize(
         validate_model(expert_model)
     if not outer and (pool is not None or locked or excluded or cohorts or mechanisms is not None):
         raise ValueError("pool and roster constraints apply only to neighbors or pool mode")
+    if duty_checks is not None:
+        if not outer:
+            raise ValueError("duty_checks applies only to neighbors or pool mode")
+        validate_duties(duty_checks)
     if party_frameworks is not None and not outer:
         raise ValueError("party_frameworks applies only to neighbors or pool mode")
     if boss_tags and party_frameworks is None:
@@ -232,9 +238,21 @@ def optimize(
     cap -= polish_reserve
     entries, seen, team_best, stages = [], {}, {}, []
     phase_one = {}
+    duty_observations = {}
+    duty_repairs = []
     block_index = {}
     promoted = []
     count = 1
+
+    def record(key, label, req, result):
+        damage, end = brief(result)
+        entry = Entry(label, req, damage, (end // 120, archive_key(result)), end)
+        entries.append(entry)
+        seen[key] = entry
+        roster = members(req)
+        if roster not in team_best or damage > team_best[roster].damage:
+            team_best[roster] = entry
+        return entry
 
     def screen(candidates, quota=None):
         room = cap - simulator.used
@@ -248,18 +266,7 @@ def optimize(
             if key not in seen and key not in pending:
                 pending[key] = (label, req)
         results = simulator.many([(q, discovery) for _, q in pending.values()]) if pending else []
-        added = []
-        for (key, (label, req)), r in zip(pending.items(), results):
-            damage, end = brief(r)
-            sig = (end // 120, archive_key(r))
-            e = Entry(label, req, damage, sig, end)
-            entries.append(e)
-            added.append(e)
-            seen[key] = e
-            roster = members(req)
-            if roster not in team_best or damage > team_best[roster].damage:
-                team_best[roster] = e
-        return added
+        return [record(key, label, req, r) for (key, (label, req)), r in zip(pending.items(), results)]
 
     initializer = generate_survival
     if mode == "construct" and expert_model is not None:
@@ -269,13 +276,23 @@ def optimize(
         # Only the first (symmetric) policy is safe before resolving engine lane order.
         templates = [space.request(base, r) if outer else base for r in rosters]
         initial = [initial_axes(q, 1)[0] for q in templates]
-        runs = simulator.many([(q, discovery) for _, q in initial])
         groups = []
-        for (_, q), result in zip(initial, runs):
-            ordered = [p["unitId"] for p in result["PlayerList"]]
-            gear = {p["unitId"]: p for p in q["PlayerList"]}
-            q = dict(q, PlayerList=[gear[i] for i in ordered])
-            groups.append(initial_axes(q, 3 if outer else 9))
+        # Event logs can exceed one MB per battle. Inspect them in small batches.
+        batch_size = 4 if duty_checks is not None else max(1, len(initial))
+        for offset in range(0, len(initial), batch_size):
+            batch = initial[offset:offset + batch_size]
+            runs = simulator.many([(q, discovery) for _, q in batch], detailed=duty_checks is not None)
+            for (_, q), result in zip(batch, runs):
+                if duty_checks is not None:
+                    team = members(q)
+                    duty_observations[team] = dict(
+                        team=team, request_sha256=fingerprint(q), damage=brief(result)[0],
+                        duties=observe_duties(duty_checks, result, space.units),
+                    )
+                ordered = [p["unitId"] for p in result["PlayerList"]]
+                gear = {p["unitId"]: p for p in q["PlayerList"]}
+                q = dict(q, PlayerList=[gear[i] for i in ordered])
+                groups.append(initial_axes(q, 3 if outer else 9))
         if survival_starts:
             # Neutral, deterministic baseline for reporting. It is never the sole root by fiat.
             tested = screen([g[0] for g in groups])
@@ -338,6 +355,12 @@ def optimize(
             guided = [tuple(row["team"]) for row in proposals]
             protected = space.reference if space.reference in rosters else None
             rosters = _with_framework_proposals(rosters, guided, n_init, protected)
+        deferred_roster = None
+        if duty_checks is not None and len(rosters) == count and count > 1:
+            # Small runs may spend every seat in the first batch. Retain the
+            # original last choice as the fallback if the probe gives no guidance.
+            deferred_roster = rosters[-1]
+            rosters = rosters[:-1]
         baseline = seed_parties(rosters)[0]
         parents = space.diverse_best([(k, v.damage) for k, v in team_best.items()], width)
         seats = count - len(rosters)
@@ -375,8 +398,37 @@ def optimize(
             initial_set = set(rosters)
             guided = [tuple(row["team"]) for row in proposals if tuple(row["team"]) not in initial_set]
             extra = _with_framework_proposals(extra, guided, seats)
+        if deferred_roster is not None:
+            extra = list(dict.fromkeys([deferred_roster] + extra))[:seats]
+        if duty_checks is not None and seats:
+            # Only a failed, applicable observation can reserve a repair seat. Other
+            # seats keep their original purpose; every team gets the same SET probe.
+            sources = list(dict.fromkeys(parents + rosters))
+            if space.reference in sources:
+                sources = [space.reference] + [t for t in sources if t != space.reference]
+            duty_repairs = repair_swaps(
+                duty_checks, duty_observations, sources, space, rosters, (seats + 1) // 2
+            )
+            extra = list(dict.fromkeys([p["child"] for p in duty_repairs] + extra))[:seats]
         if extra:
             seed_parties(extra)
+        if duty_checks is not None:
+            for repair in duty_repairs:
+                observation = duty_observations[repair["child"]]
+                result = next(d for d in observation["duties"] if d["name"] == repair["duty"])
+                provider = next((p for p in result["providers"] if p["unit"] == repair["added"]), None)
+                repair["child_provider_status"] = provider["status"] if provider else result["status"]
+                repair["child_duty_status"] = result["status"]
+            status = "proposed"
+            if not duty_repairs:
+                if not seats:
+                    status = "no_expansion_seat"
+                elif any(d["status"] == "fail" for t in rosters for d in duty_observations[t]["duties"]):
+                    status = "no_feasible_unseen_replacement"
+                else:
+                    status = "no_observed_failure"
+            stages.append(dict(stage="duty-feedback", seed=discovery, policy="all-set", status=status,
+                               observations=list(duty_observations.values()), repairs=duty_repairs))
         if party_frameworks is not None:
             stages.append({
                 "stage": "party-frameworks",
@@ -572,6 +624,12 @@ def optimize(
         rng = random.Random(f"{search_seed}/protected-construction")
         leaders = dict(sorted(team_best.items(), key=lambda row: -row[1].damage))
         selected = _protected_teams(space, mode, members(baseline.request), leaders, deep_slots)
+        pair = next((r for r in duty_repairs
+                     if mode == "pool" or r["parent"] == members(baseline.request)), None)
+        if pair and deep_slots == 2:
+            # The two independent cold constructions share a cap. Confirmation
+            # still protects the original outer leader regardless of this choice.
+            selected = [pair["parent"], pair["child"]]
         inner_width = min(5, max(2, width))
         inner_moves = max(32, moves)
         inner_rounds = max(8, rounds, (inner_budget - 1) // (inner_width * inner_moves) + 1)
@@ -600,7 +658,17 @@ def optimize(
             )
             child_calls = child.used
             key = fingerprint(proposal.request)
-            screen([("inner/" + proposal.label, proposal.request)])
+            label = "inner/" + proposal.label
+            rebuilt_checks = None
+            if duty_checks is None:
+                screen([(label, proposal.request)])
+            else:
+                # One outer-seed score was already reserved per child. Request
+                # its event logs here so even a losing rebuilt axis is auditable.
+                response, = simulator.many([(proposal.request, discovery)], detailed=True)
+                rebuilt_checks = observe_duties(duty_checks, response, space.units)
+                if key not in seen:
+                    record(key, label, proposal.request, response)
             protected.append(seen[key])
             children.append(
                 dict(
@@ -613,6 +681,8 @@ def optimize(
                     outer_discovery=seen[key].damage,
                 )
             )
+            if rebuilt_checks is not None:
+                children[-1]["outer_seed_duties"] = rebuilt_checks
             if proposal.field_trial:
                 children[-1]["selected_field_deadline"] = proposal.field_trial
         stages.append(
@@ -684,6 +754,9 @@ def optimize(
                     winner_ally_tp_applied=mw["ally_tp_applied"],
                 )
             )
+            if duty_checks is not None:
+                paired[-1]["baseline_duties"] = observe_duties(duty_checks, rb, space.units)
+                paired[-1]["winner_duties"] = observe_duties(duty_checks, rw, space.units)
     return {
         "mode": mode,
         "status": "complete",

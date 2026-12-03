@@ -37,6 +37,7 @@ def add_parser(sub):
     p.add_argument(
         "--party-frameworks", help="private role, candidate and partner catalog for pool or neighbors search"
     )
+    p.add_argument("--duty-checks", help="private per-provider replay checks for roster repair")
     p.add_argument("--boss-tag", action="append", default=[], help="verified encounter feature (repeatable)")
     p.add_argument(
         "--survival-starts",
@@ -105,6 +106,9 @@ def run(args):
         json.loads(Path(args.party_frameworks).read_text(encoding="utf-8-sig"))
         if args.party_frameworks else None
     )
+    duties = json.loads(Path(args.duty_checks).read_text(encoding="utf-8-sig")) if args.duty_checks else None
+    if args.duty_checks and not isinstance(duties, dict):
+        raise ValueError("duty-checks requires a catalog object")
     if args.party_frameworks and not isinstance(frameworks, dict):
         raise ValueError("party-frameworks requires a catalog object")
     expert_model = (
@@ -150,6 +154,8 @@ def run(args):
         mechanism_profiles_sha256=fingerprint(profiles) if profiles is not None else None,
         inner_budget=args.inner_budget,
     )
+    if duties is not None:
+        context["duty_checks_sha256"] = fingerprint(duties)
     if frameworks is not None:
         context["party_frameworks_sha256"] = fingerprint(frameworks)
         context["boss_tags"] = sorted(set(args.boss_tag))
@@ -175,6 +181,7 @@ def run(args):
             preserve_actions=args.preserve_actions,
             mechanisms=profiles,
             party_frameworks=frameworks,
+            duty_checks=duties,
             boss_tags=args.boss_tag,
             expert_model=expert_model,
             joint_windows=args.joint_windows,

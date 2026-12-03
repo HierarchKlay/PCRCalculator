@@ -1,4 +1,4 @@
-# MZQ 摸轴实验基座 0.4
+# MZQ 摸轴实验基座 0.5
 
 输入一个 PCRCalculator 战斗请求，Python 程序通过发行版 .NET 服务的 `/simulate` 生成并评价候选。需要 Python 3.10 或更新版本，仅使用标准库。在本目录执行命令。Unity 编辑器与 LLM 均为可选。
 
@@ -49,6 +49,30 @@ python -m mzq_search optimize construct battle.json --expert-model my-model.json
 程序按相同角色数检索示范，试移植首发、前三发或一段释放帧，也试将示范帧与目标队 SET 回放的同序号帧折中。未覆盖的角色保持 SET。此类候选最多占该队生存起轴预算的一半，与常规起点按相同模拟指标竞争。报告里 `survival-starts` 的 `training_candidates`、`selected` 分别记录试过和保留的起点。`neighbors` 与 `pool` 需同时使用 `--inner-budget`，此时模型只进入已选定阵容的内层构造。不给模型时沿用原有搜索。
 
 ## 角色机制库和换人
+
+### 从全服技能库查候选，再用账号练度验职责
+
+全服角色卡按衣装保留不同的 unit ID，列出每个已解锁角色的职责、提供它的技能、动作、选靶与分支。比较按指定技能等级应用等级替换（RF），基础、星级及专武槽的差异可以逐项查看。同职责候选可能在开场、循环频率、目标、叠层或施放条件上完全不同。标为“限定单次面板优势”的比较只适用于表中那两个动作和对应练度。
+
+```sh
+python -m mzq_search.character_inventory game.db --as-of 2026-12-03 --prefix cn --out inventory
+python -m mzq_search.character_roles build inventory/cn_units.jsonl --level 361 --version my-snapshot --out cards.json
+python -m mzq_search.character_roles substitutes cards.json 112401 ally_tp --limit 10
+```
+
+在 `pool`、`neighbors` 中，`--duty-checks` 让一次确定失败的职责检查影响下一支阵容。对已有候选先用同一训练种子、全 SET 采集详细回放。只有队里已声明且满足练度的提供者都失败，才尝试换入同职责备选。报告记录换前、换后、重摸和最后留出阶段的结果。候选列表的次序在小预算下会影响能试到谁；证据不足、无符合者或王不匹配时，程序会给出原因。最终按整刀伤害复核，检查条件本身不参与伤害加分。
+
+下面以“辅助能否在 1200 帧前让指定队友跨满 TP”为例。在版本匹配的账号画像中，`duty_profiles` 提取可用技能并保留原有运行时 ID。可用 `--cards`、`--instead-of` 和 `--limit` 对账号实际拥有的候选按职责排序；也可以重复传 `--provider` 指定要逐一试的人。
+
+```sh
+python -m mzq_search.mechanisms game.db players.json -o profiles.json
+python -m mzq_search.duty_profiles profiles.json tp-ready --target 129601 --by-frame 1200 --cards cards.json --instead-of 112401 --limit 3 --out duties.json
+python -m mzq_search optimize neighbors battle.json --pool players.json --swaps 1 --duty-checks duties.json --inner-budget 80 --budget 400 --out runs/role-check
+```
+
+`tp-ready` 依据回放记名的技能、提供者、受益人、实际入账和跨满事件。对于同一技能名下还有返还等效果的情况，要进一步复查支付顺序。字段 `skill_ids` 和 `action_ids` 可匹配一组 ID 中的任一个。`field-hit` 则要求所选部位收到角色攻击领域动作的命中，可指定窗口和最少命中数。要检查承伤，把原始王技设为 `hit` 的来源和动作、提供者设为目标，加 `min_remaining_hp: 1` 就能检查该次命中后仍存活；后续能否继续保护主力还要看之后的回放。
+
+### 生成按账号练度生效的画像
 
 从账号角色池的实际星级、技能等级和专武生成画像。角色源库、区服覆盖和中文名可以分开指定。用与 **运行中的引擎** 相同的已解密 SQLite 主数据和同一批练度；报告保留画像指纹，画像内含数据库文件哈希。角色池有练度变动时重新生成。
 
