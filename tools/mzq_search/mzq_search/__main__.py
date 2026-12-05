@@ -77,6 +77,7 @@ def main():
     diagnose = sub.add_parser("diagnose", help="inspect archived /simulate responses offline")
     diagnose.add_argument("baseline", help="single battle response JSON")
     diagnose.add_argument("--candidate", help="second response for a paired comparison")
+    diagnose.add_argument("--compact", action="store_true", help="summarize timing and effect differences per unit and skill")
     diagnose.add_argument("--checks", help="JSON file containing event checks")
     diagnose.add_argument("--out", help="write the report to a new file (default: stdout)")
     args = parser.parse_args()
@@ -144,6 +145,8 @@ def diagnose_replays(args):
     from .replay_checks import evaluate_replay_checks
     from .replay_diff import compare_replays
 
+    if args.compact and args.candidate is None:
+        raise ValueError("--compact requires --candidate")
     if args.checks is None and args.candidate is None:
         raise ValueError("diagnose requires --candidate, --checks, or both")
 
@@ -165,8 +168,13 @@ def diagnose_replays(args):
         report["checks_sha256"] = checksum(spec)
         report["checks"] = {k: evaluate_replay_checks(v, spec) for k, v in responses.items()}
     if "candidate" in responses:
-        report["comparison"] = compare_replays(responses["baseline"], responses["candidate"])
-    rendered = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+        if args.compact:
+            from .replay_compact import compact_compare
+            report["compact_comparison"] = compact_compare(responses["baseline"], responses["candidate"])
+        else:
+            report["comparison"] = compare_replays(responses["baseline"], responses["candidate"])
+    rendered = json.dumps(report, ensure_ascii=False, allow_nan=False,
+                          **({"separators": (",", ":")} if args.compact else {"indent": 2}))
     if args.out:
         with Path(args.out).open("x", encoding="utf-8") as out:
             out.write(rendered + "\n")

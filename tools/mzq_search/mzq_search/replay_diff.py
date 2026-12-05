@@ -106,11 +106,11 @@ def _table(stats, name, fields, frame_key="Frame"):
 
 
 def _valid_field(key, value):
-    if key in ("CrossedReady", "IsCritical"):
+    if key in ("CrossedReady", "IsCritical", "IsBuff", "IsActiveAtBattleEnd"):
         return type(value) is bool
     if key.endswith("Name"):
         return isinstance(value, str) and bool(value)
-    if key in _TP_VALUES or key in ("RemainingHp", "Damage"):
+    if key in _TP_VALUES or key in ("RemainingHp", "Damage", "Value"):
         return type(value) is int or (type(value) is float and math.isfinite(value))
     return type(value) is int
 

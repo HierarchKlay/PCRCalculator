@@ -42,6 +42,16 @@ class DiagnoseCommandTest(unittest.TestCase):
         self.assertEqual(report["comparison"]["comparability"]["status"], "matched_response_fields")
         self.assertNotEqual(report["response_sha256"]["baseline"], report["response_sha256"]["candidate"])
 
+    def test_compact_cli_reports_unavailable_channels_and_requires_candidate(self):
+        baseline = self.file("one.json", self.trace)
+        matched = self.run_cli(baseline, "--candidate", baseline, "--compact")
+        self.assertEqual(matched.returncode, 0, matched.stderr)
+        data = json.loads(matched.stdout)
+        self.assertIn("response_sha256", data)
+        self.assertNotIn("comparison", data)
+        self.assertEqual(data["compact_comparison"]["streams"]["buff"]["unavailable"], ["baseline", "candidate"])
+        self.assertNotEqual(self.run_cli(baseline, "--compact").returncode, 0)
+
     def test_different_seed_and_invalid_invocations(self):
         baseline = self.file("a.json", self.trace)
         candidate = self.file("b.json", {**self.trace, "CurrentSeed": 13})
