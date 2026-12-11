@@ -1,6 +1,36 @@
-# MZQ 摸轴实验基座 0.5
+# MZQ 摸轴实验基座 0.6
 
 输入一个 PCRCalculator 战斗请求，Python 程序通过发行版 .NET 服务的 `/simulate` 生成并评价候选。需要 Python 3.10 或更新版本，仅使用标准库。在本目录执行命令。Unity 编辑器与 LLM 均为可选。
+
+## 从选队到确认成轴
+
+0.6 增加六个可按需运行的标准库模块。它们沿用既有请求和回放；原有四种搜索命令及默认预算不变。以下命令从本目录运行，替换示例路径、角色 ID 和帧号即可。每个模块均提供 `--help`。
+
+| 遇到的问题 | 工具与结果 |
+|---|---|
+| 全 SET 白字初筛容易淘汰开局有救的队 | `roster_screen` 读固定种子的初筛 CSV；保留每个属性或职责分组的高分队、指定保护队和可选抽样，再按总榜用完剩余名额。输出每队晋级原因、全榜/组内排名、实际终帧和覆盖数。 |
+| 一个主 C 多打了一发，全刀是否获益 | `cycle_tradeoff compare` 对同一张首蓝宽表按战斗和结算种子成对相减，选读逐人终盘 TP/UB、逐段白字诊断。`factorial` 比较原/新练度 × 原/新时序在每个配对上的边际收益和交互。 |
+| 少溢出的 TP 是否让谁提早跨满 | `tp_budget` 从两个原生回放按普通玩家 ID 和共同截止帧，或从两条代表局导出，比较实收、跨满、实放和末 TP。输出只使用源记录中有的字段。 |
+| 要试同一笔增益在王 UB 前后到账 | `event_bracket` 读取已实放的手动请求，按实放到增益到账的延迟反推前后两份请求，保留原有小数顺序。重跑两份请求后用 `snapshot_check` 核对归档中同一来源、动作、目标、金额与王的时间线，列出逐目标扣量差。 |
+| 两个按键同分，中间能否给刀手报成连续窗口 | `timing_window` 仅合并逐帧连续、顺序一致、无告警且每个配对损失都不超过阈值的帧。另报空洞、边界和证据中有效的种子数。 |
+
+```sh
+python -m mzq_search.roster_screen screen.csv --keep 24 --end-frame 5399 --per-stratum 2 --explore-per-stratum 1
+python -m mzq_search.cycle_tradeoff compare scores.csv 原轴 候选轴 --tp terminal.csv --phases windows.csv
+python -m mzq_search.cycle_tradeoff factorial build_timing.json
+python -m mzq_search.tp_budget replay baseline_result.json candidate_result.json --unit 101 --through-frame 3600
+python -m mzq_search.event_bracket frozen.json --unit 101 --ordinal 4 --cast-frame 980 --effect-frame 985 --event-frame 1000 --out probe
+python -m mzq_search.snapshot_check paired_excerpt.json --before 早 --after 晚 --boss-ub 2 --source 101 --action 1001 --targets 102 103
+python -m mzq_search.timing_window sweep.json --anchor 1200 --max-loss 50000
+```
+
+数据入口与复查：
+
+- 阵容 CSV 接受 `unit_ids,stratum,raw_damage,end_frame,battle_seed` 或原生中文初筛表（含种子）。每支队在同一账号、王版本和控制策略下测一次；五个 ID 用斜杠连接并保持站位。通过 `--protect 1/2/3/4/5` 提名有明确救人或改开局假设的队。满时、五人本体存活和首蓝是三个不同字段。
+- `cycle_tradeoff` 接受文件路径或 `归档.zip!成员名`。首蓝表首列为“战斗种子”“结算种子”，其余列为具名轴。比对前核实每组抽数、口径和两轴的参赛条件。四格 JSON 的 `cases` 包含“原配置原时序”“只改配置”“只改时序”“配置时序都改”，各自的 `paired` 包含 `[战斗种子, 结算种子, 首蓝, ...]`。代表局个人白字或分段白字不能与跨种子首蓝相加。
+- `tp_budget export` 支持代表局按角色的 `tp` 行，也支持用 `--root` 和 `--totals` 指定某人的未截断总收入、总溢出及末 TP 字段。普通回放可能漏记完全溢出的充能及普通扣能，最后一个事件也未必在终场。
+- `event_bracket` 的帧按开局后整数帧计，UB 序号从 1 开始。它写出 `before.json`、`after.json` 和标明预期到账帧的 `manifest.json`；不调用模拟服务。后续须用共同设置和种子重跑，确认两笔增益实际夹住同一王事件。`snapshot_check` 的归档数组格式见模块头部，输出只就该对摘录下结论。
+- `timing_window` 的标准输入每个测点含 `frame` 和 `runs`，每行写明 `battle, settlement, draws, blue, warnings, actual`；`actual` 中每个位置对应同一角色的同一操作。旧式数组没有种子 ID 时只在有记录支持逐槽配对时传 `--assume-paired-order`。从 ZIP 直接读扫描或扣攻摘录时传 `--member`。没有实测的帧和玩家操作成功率仍待验证。
 
 ## 四种输入条件
 

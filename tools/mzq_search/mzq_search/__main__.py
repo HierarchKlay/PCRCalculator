@@ -61,7 +61,11 @@ def load_problem(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Offline research tools: python -m mzq_search.<tool> --help. "
+               "Tools: roster_screen, cycle_tradeoff, tp_budget, event_bracket, snapshot_check, timing_window.",
+    )
     sub = parser.add_subparsers(dest="mode", required=True)
     for name in ("plan", "run"):
         p = sub.add_parser(name)
